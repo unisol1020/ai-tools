@@ -31,7 +31,7 @@ else
 fi
 
 if [ "$(uname)" = "Darwin" ] && xcode-select -p >/dev/null 2>&1 && command -v claude >/dev/null 2>&1; then
-  echo "Registering Xcode MCP (user scope) for native iOS QA ..."
+  echo "Registering Xcode MCP (user scope) for native iOS QA outside T3 Code ..."
   if claude mcp get xcode >/dev/null 2>&1; then
     echo "  xcode MCP already registered — skipping"
   else
@@ -56,10 +56,15 @@ Requirements: Node.js (for npx) and Claude Code. All web QA runs in a real brows
 Playwright MCP; if its tools aren't loaded in a session, the agent falls back to the Orca
 browser CLI (optional).
 
-Native iOS QA (optional, macOS): prefers the Orca emulator CLI when `orca` is on PATH
+Native QA (optional): in T3 Code nothing more is needed — its device tools (device_list /
+device_open / device_screenshot) drive iOS Simulators and Android Emulators on any device host,
+and you watch the device live in the Device panel.
+Outside T3 Code (iOS only, macOS): prefers the Orca emulator CLI when `orca` is on PATH
 (`orca emulator devices|attach|tap|type|gesture|button|ax`). Otherwise uses the Xcode MCP
 (xcrun mcpbridge) registered above — enable Xcode > Settings > Intelligence > "Allow external
 agents to use Xcode tools" once, keep Xcode open with your project when testing, and grant
 your terminal Accessibility permission (System Settings > Privacy & Security) so System Events
-taps work. Then ask: "test the native app" / "check it in the simulator".
+taps work.
+
+Then ask: "test the native app" / "check it in the simulator" / "check it on Android" (T3 Code only).
 DONE
