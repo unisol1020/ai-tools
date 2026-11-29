@@ -1,5 +1,5 @@
 #!/bin/sh
-# check — offline lint for the kit: shell syntax, agent-memory selfcheck, handoff, crew-cost and mempalace-hooks tests, the installer test, JSON.
+# check — offline lint for the kit: shell syntax, agent-memory selfcheck, handoff, crew-cost, build-plan and mempalace-hooks tests, the installer test, prompt budgets, retired names in prompts, JSON.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ai-tools-check.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -40,11 +40,64 @@ else
   row SKIP "team/tests/crew-cost/run.sh (python3 not installed)"
 fi
 
+if command -v node >/dev/null 2>&1; then
+  if sh team/tests/build-plan/run.sh > "$tmp/out" 2>&1; then row PASS "team/tests/build-plan/run.sh"; else row FAIL "team/tests/build-plan/run.sh"; fi
+  indent "$tmp/out"
+else
+  row SKIP "team/tests/build-plan/run.sh (node not installed)"
+fi
+
 if sh bootstrap/tests/mempalace-hooks.sh > "$tmp/out" 2>&1; then row PASS "bootstrap/tests/mempalace-hooks.sh"; else row FAIL "bootstrap/tests/mempalace-hooks.sh"; fi
 indent "$tmp/out"
 
 if sh tests/install.sh > "$tmp/out" 2>&1; then row PASS "tests/install.sh"; else row FAIL "tests/install.sh"; fi
 indent "$tmp/out"
+
+while read -r f max; do
+  if [ ! -f "$f" ]; then row FAIL "prompt budget $f (missing)"; continue; fi
+  bytes=$(wc -c < "$f" | tr -d ' ')
+  if [ "$bytes" -le "$max" ]; then row PASS "prompt budget $f ($bytes of $max bytes)"; else row FAIL "prompt budget $f ($bytes of $max bytes)"; fi
+done <<'BUDGETS'
+team/rules/ai-tools.md 2200
+team/skills/architect/SKILL.md 12000
+team/agents/engineer.md 8000
+team/agents/reviewer.md 8000
+team/agents/security-reviewer.md 7000
+team/agents/scout.md 6000
+qa/agents/manual-qa.md 18000
+memory/agents/memory-curator.md 6500
+memory/protocol.md 3800
+BUDGETS
+
+: > "$tmp/out"
+for f in */agents/*.md; do
+  [ -f "$f" ] || continue
+  LC_ALL=C awk -v f="$f" '
+    NR == 1 && !/^---/ { exit }
+    NR > 1 && /^---/ { exit }
+    { continues = after_description && /^[ \t]+[^ \t]/; after_description = 0 }
+    continues { print f ": description must be one line" }
+    /^description:/ {
+      found = 1; after_description = 1; sub(/^description:[ \t]*/, "")
+      if ($0 == "" || $0 ~ /^[>|]/) print f ": description must be one line"
+      else if (length($0) > 400) print f ": description is " length($0) " bytes"
+    }
+    END { if (!found) print f ": no description in the frontmatter" }' "$f" >> "$tmp/out"
+done
+if [ -s "$tmp/out" ]; then row FAIL "agent description at most 400 characters"; indent "$tmp/out"; else row PASS "agent description at most 400 characters"; fi
+
+if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+  : > "$tmp/out"
+  git ls-files -co --exclude-standard |
+    grep -E '^[^/]+/agents/[^/]+\.md$|^[^/]+/skills/.*\.md$|^team/rules/[^/]+\.md$|^team/skills/.*\.js$|^memory/protocol\.md$|^\.claude/skills/' > "$tmp/prompts"
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    grep -HnE 'automation-qa|backend-engineer|frontend-engineer|backend-reviewer|frontend-reviewer|backend-investigator|frontend-investigator|playwright-qa|architect subagent|agents/architect\.md|ai-tools:dispatch|Haiku|(^|[^[:alnum:]_])[Ii][Ss] ripgrep|cannot reliably see the session|re-types the whole file' "$f" | cut -c 1-200 >> "$tmp/out"
+  done < "$tmp/prompts"
+  if [ -s "$tmp/out" ]; then row FAIL "no retired names or stale phrases in prompts"; indent "$tmp/out"; else row PASS "no retired names or stale phrases in prompts"; fi
+else
+  row SKIP "no retired names or stale phrases in prompts (not a git repo)"
+fi
 
 n=0
 find . -name '*.json' -not -path './.git/*' -not -path '*/node_modules/*' > "$tmp/json"

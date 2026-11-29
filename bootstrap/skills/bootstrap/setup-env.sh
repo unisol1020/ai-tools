@@ -5,7 +5,7 @@
 # Why these and not others — every one of them exists to keep an agent from reading
 # files it doesn't need, which is where the tokens go:
 #   jq        edits settings.json safely (this script and the installers need it)
-#   rg        ripgrep — the Grep tool IS ripgrep; one search costs a fraction of one Read
+#   rg        ripgrep, the engine behind the Grep tool; one search costs a fraction of one Read
 #   ast-grep  structural search: one pattern replaces a dozen greps and the reads after them
 #   codegraph symbols + callers + call paths in one call, instead of opening the files
 #   graphify  relations that cross files and apps, from a prebuilt graph

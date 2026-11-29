@@ -24,7 +24,7 @@ flowchart TD
     RPX["/review-prs (standalone)"] --> RP
 ```
 
-`review-prs` reuses your existing `frontend-reviewer` / `backend-reviewer` / `security-reviewer` agents (and the `code-review` skill) as the quality engine where they're installed, and adds the two things they don't do: the **CLAUDE.md-rule** pass scoped to each changed file's rule ancestry, and the **ticket-intent** cross-check. `morning` reuses `review-prs` for PRs and the `ticket` skill's saved tracker mapping for tickets. Both run their final text through the **`humanizer`** skill before it's shown or posted, so PR comments and the briefing read like a person wrote them — prose only; `file:line`, ids, and links stay verbatim.
+`review-prs` reuses your existing `reviewer` agent, plus `security-reviewer` on a risk surface (and the `code-review` skill), as the quality engine where they're installed, and adds the two things they don't do: the **CLAUDE.md-rule** pass scoped to each changed file's rule ancestry, and the **ticket-intent** cross-check. `morning` reuses `review-prs` for PRs and the `ticket` skill's saved tracker mapping for tickets. Both run their final text through the **`humanizer`** skill before it's shown or posted, so PR comments and the briefing read like a person wrote them — prose only; `file:line`, ids, and links stay verbatim.
 
 ## What you get
 
