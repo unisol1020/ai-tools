@@ -26,12 +26,17 @@ case $r in *"|           2 |"*"410 |"*"4,000 |"*"1,000 |"*"200 |"*"5,610"*) pass
 expect_lacks "table: backend-investigator is not partial" "$r" partial
 r=$(row frontend-investigator "$out")
 case $r in *"|           1 |"*"220 |"*"2,000 |"*"2,000 |"*"150 |"*"4,370  partial"*) pass "table: frontend-investigator = 1 run, 4,370, partial (truncated last line)" ;; *) flunk "table: frontend-investigator row" "$r" ;; esac
+r=$(row workflow-subagent "$out")
+case $r in *"|           1 |"*"44 |"*"400 |"*"400 |"*"6 |"*"850"*) pass "table: workflow child lands under its meta.json agentType = 850 (its own tokens only)" ;; *) flunk "table: workflow-subagent row" "$r" ;; esac
+r=$(row engineer "$out")
+case $r in *"|           1 |"*"7 |"*"70 |"*"30 |"*"3 |"*"110"*) pass "table: workflow child with a prefixed meta.json agentType counts as engineer = 110" ;; *) flunk "table: engineer row" "$r" ;; esac
+expect_lacks "table: the plugin prefix in meta.json is dropped" "$out" "ai-tools:"
 r=$(row unknown "$out")
-case $r in *"|           1 |"*"44 |"*"400 |"*"400 |"*"6 |"*"850"*) pass "table: unattributed child lands in unknown = 850 (its own tokens only)" ;; *) flunk "table: unknown row" "$r" ;; esac
+case $r in *"|           1 |"*"2 |"*"20 |"*"10 |"*"1 |"*"33"*) pass "table: workflow child without meta.json lands in unknown = 33" ;; *) flunk "table: unknown row" "$r" ;; esac
 r=$(row backend-reviewer "$out")
 case $r in *"|           1 |"*"30 |"*"500 |"*"0 |"*"12 |"*"542"*) pass "table: grandchild spawned from a child transcript lands under its subagent_type = 542" ;; *) flunk "table: backend-reviewer (grandchild) row" "$r" ;; esac
 expect_lacks "table: grandchild is not partial" "$r" partial
-expect_lacks "table: meta.json agentType does not rename the unknown row" "$out" workflow-subagent
+expect_has "table: meta.json agentType names a workflow child" "$out" workflow-subagent
 r=$(row manual-qa "$out")
 case $r in *"|           1 |"*"| "*"0 |"*"0  partial"*) pass "table: missing child transcript = 1 run, 0 tokens, partial" ;; *) flunk "table: manual-qa row" "$r" ;; esac
 expect_lacks "table: Agent call whose result has no agentId adds no row" "$out" Explore
@@ -41,12 +46,12 @@ case $first in 4:backend*) pass "table: rows sort by total, largest first" ;; *)
 r=$(row claude-haiku-4-5-20251001 "$out")
 case $r in *"630 |"*"6,000 |"*"3,000 |"*"350 |"*"9,980"*) pass "table: haiku = the three investigator children = 9,980" ;; *) flunk "table: haiku row" "$r" ;; esac
 r=$(row claude-fable-5-1 "$out")
-case $r in *"95 |"*"1,050 |"*"1,000 |"*"118 |"*"2,263"*) pass "table: fable = main thread + unknown child + its grandchild = 2,263" ;; *) flunk "table: fable row" "$r" ;; esac
+case $r in *"104 |"*"1,140 |"*"1,040 |"*"122 |"*"2,406"*) pass "table: fable = main thread + the three workflow children + the grandchild = 2,406" ;; *) flunk "table: fable row" "$r" ;; esac
 expect_has "table: says per-model totals include main thread and subagents" "$out" "main thread + subagents"
 r=$(row "main thread" "$out")
 case $r in *"21 |"*"150 |"*"600 |"*"100 |"*"871"*) pass "table: main thread = 21/150/600/100 = 871 (last record per message id wins)" ;; *) flunk "table: main thread row" "$r" ;; esac
 expect_lacks "table: main thread is not partial" "$r" partial
-expect_has "table: unattributed subagents: 1" "$out" "unattributed subagents: 1"
+expect_has "table: unattributed subagents: 1 (the child without meta.json)" "$out" "unattributed subagents: 1 (no Agent call or meta.json names them"
 expect_lacks "table: zero-token <synthetic> records add no model row" "$out" synthetic
 expect_lacks "table: no prices" "$out" '$'
 
@@ -58,12 +63,14 @@ d = json.load(open(sys.argv[1]))
 a, m = d["agents"], d["models"]
 assert a["backend-investigator"] == dict(runs=2, input=410, cache_write=4000, cache_read=1000, output=200, total=5610, partial=False), a
 assert a["frontend-investigator"] == dict(runs=1, input=220, cache_write=2000, cache_read=2000, output=150, total=4370, partial=True), a
-assert a["unknown"] == dict(runs=1, input=44, cache_write=400, cache_read=400, output=6, total=850, partial=False), a
+assert a["workflow-subagent"] == dict(runs=1, input=44, cache_write=400, cache_read=400, output=6, total=850, partial=False), a
+assert a["engineer"] == dict(runs=1, input=7, cache_write=70, cache_read=30, output=3, total=110, partial=False), a
+assert a["unknown"] == dict(runs=1, input=2, cache_write=20, cache_read=10, output=1, total=33, partial=False), a
 assert a["backend-reviewer"] == dict(runs=1, input=30, cache_write=500, cache_read=0, output=12, total=542, partial=False), a
 assert a["manual-qa"] == dict(runs=1, input=0, cache_write=0, cache_read=0, output=0, total=0, partial=True), a
-assert set(a) == {"backend-investigator", "frontend-investigator", "backend-reviewer", "unknown", "manual-qa"}, a
+assert set(a) == {"backend-investigator", "frontend-investigator", "backend-reviewer", "workflow-subagent", "engineer", "unknown", "manual-qa"}, a
 assert m["claude-haiku-4-5-20251001"] == dict(input=630, cache_write=6000, cache_read=3000, output=350, total=9980), m
-assert m["claude-fable-5-1"] == dict(input=95, cache_write=1050, cache_read=1000, output=118, total=2263), m
+assert m["claude-fable-5-1"] == dict(input=104, cache_write=1140, cache_read=1040, output=122, total=2406), m
 assert set(m) == {"claude-haiku-4-5-20251001", "claude-fable-5-1"}, m
 assert d["main"] == dict(input=21, cache_write=150, cache_read=600, output=100, total=871, partial=False), d["main"]
 assert d["unattributed"] == 1, d

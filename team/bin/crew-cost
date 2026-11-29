@@ -7,7 +7,9 @@ import json, os, re, sys
 USAGE = """usage: crew-cost [<transcript.jsonl>] [--json]
 Token counts per agent type for one Claude Code session: the main transcript plus every child transcript under
 <session>/subagents/. Counts only, no prices. Reads only; never writes. A plugin prefix on the agent type
-(`ai-tools:architect`) is dropped, so the same agent counts under one name however it was installed.
+(`ai-tools:architect`) is dropped, so the same agent counts under one name however it was installed. A child
+that no Agent call names (a workflow starts it) takes its row from the agentType in its meta.json; without one
+it counts as unknown.
 Default transcript: the newest *.jsonl in <config dir>/projects/<cwd with "/" replaced by "-">/, where the
 config dir is $CLAUDE_CONFIG_DIR or ~/.claude — observed on Claude Code 2.1.270 (macOS) for paths made of
 letters, digits, `/`, `-` and `.`; if your project directory is encoded differently, pass the path."""
@@ -139,10 +141,13 @@ def main(argv):
             merge(b, tallies.pop(cid))
         else:
             b["partial"] = True
-    for t in tallies.values():
-        b = agents.setdefault("unknown", bucket()); b["runs"] += 1; merge(b, t)
+    unattributed = 0
+    for cid, t in tallies.items():
+        name = agent_name(metas[cid].get("agentType"))
+        unattributed += name is None
+        b = agents.setdefault(name or "unknown", bucket()); b["runs"] += 1; merge(b, t)
 
-    out = {"transcript": path, "agents": agents, "unattributed": len(tallies),
+    out = {"transcript": path, "agents": agents, "unattributed": unattributed,
            "models": {k: {c: v[c] for c in COLS + ("total",)} for k, v in models.items()},
            "main": {c: main_b[c] for c in COLS + ("total", "partial")}}
     if "--json" in argv:
@@ -158,7 +163,7 @@ def main(argv):
     for name, b in sorted(models.items(), key=lambda kv: -kv[1]["total"]):
         print(line(w, name, *nums(b)))
     print(); print(line(w, "main thread", "-", *nums(main_b), tag="  partial" if main_b["partial"] else ""))
-    print(f"unattributed subagents: {len(tallies)}" + (" (no Agent call names them; counted as unknown)" if tallies else ""))
+    print(f"unattributed subagents: {unattributed}" + (" (no Agent call or meta.json names them; counted as unknown)" if unattributed else ""))
     return 0
 
 sys.exit(main(sys.argv[1:]))

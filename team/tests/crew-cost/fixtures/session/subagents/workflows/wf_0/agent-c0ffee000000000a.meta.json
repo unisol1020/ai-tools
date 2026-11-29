@@ -1,0 +1,1 @@
+{"agentType":"ai-tools:engineer","isBuiltIn":false,"description":"engineer:1","workflowPhase":"Build","spawnDepth":1,"requestShape":"foreground","requestNonInteractive":true,"model":"claude-fable-5-1","inWorkflowRun":true}
