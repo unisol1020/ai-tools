@@ -6,7 +6,7 @@ Process in proportion to the task. One short rule picks a **lane** for every req
 |---|---|---|---|
 | **Direct** | the change is clear, nothing to weigh, no risk surface | the main thread does it and runs the repo's checks | 0 |
 | **Brief** | bounded, at most one real decision | one paragraph (what will be built, the assumptions), then `engineer` builds it with tests, `reviewer` reads the diff, `qa-run` checks it when it is user-facing | at most 1 (you veto by interrupting) |
-| **Plan** | open decisions, or a risk surface | the `architect` skill plans, you approve one card, the `build-plan` workflow builds and returns evidence | 1 approval, plus 1 question round only when a question survives |
+| **Plan** | you ask for a plan, 2+ open decisions, or a risk surface | the `architect` skill plans, you approve one card, the `build-plan` workflow builds and returns evidence | 1 approval, plus 1 question round only when a question survives |
 
 The lane follows risk and open decisions, not file count; unsure means the heavier lane. A risk surface (auth, input handling, secrets, money, uploads, redirects, webhooks, migrations, anything irreversible) forces Plan and adds `security-reviewer`.
 
