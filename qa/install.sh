@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# ai-qa installer — symlinks the global manual-qa agent + qa skills into ~/.claude
-# and registers the Playwright MCP (user scope) so QA works in every local project.
-# Re-runnable; symlinks mean `git pull` updates everything automatically.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,8 +10,9 @@ mkdir -p "$CLAUDE_DIR/agents" "$CLAUDE_DIR/skills"
 link() { rm -rf "$2"; ln -s "$1" "$2"; echo "  linked $(basename "$2")"; }
 
 echo "Installing ai-qa into $CLAUDE_DIR ..."
+p="$CLAUDE_DIR/skills/playwright-qa"
+if [ -L "$p" ] && [ ! -e "$p" ]; then rm "$p"; echo "  removed stale playwright-qa link"; fi
 link "$DIR/agents/manual-qa.md"      "$CLAUDE_DIR/agents/manual-qa.md"
-link "$DIR/skills/playwright-qa"     "$CLAUDE_DIR/skills/playwright-qa"
 link "$DIR/skills/qa-run"            "$CLAUDE_DIR/skills/qa-run"
 
 echo "Registering Playwright MCP (user scope, headless) ..."
@@ -54,7 +52,8 @@ Done. Next:
 
 Requirements: Node.js (for npx) and Claude Code. All web QA runs in a real browser via the
 Playwright MCP; if its tools aren't loaded in a session, the agent falls back to the Orca
-browser CLI (optional).
+browser CLI (optional). The browser, API, design and native playbooks ship inside the qa-run
+skill (skills/qa-run/references/); the agent reads one when it picks that mode or platform.
 
 Native QA (optional): in T3 Code nothing more is needed — its device tools (device_list /
 device_open / device_screenshot) drive iOS Simulators and Android Emulators on any device host,

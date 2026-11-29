@@ -2,7 +2,7 @@
 
 A QA agent for Claude Code that drives your running app — a **web app in a real browser** or a **native app** on an iOS Simulator or Android Emulator — in any local project. You ask "does login work?", "does /pricing match this Figma?", or "test the native app in the simulator" in plain words; it opens the app, clicks through (or screenshots and compares), and reports PASS / FAIL with what it actually saw. It never writes tests and never edits your code.
 
-With [`memory/`](../memory/README.md) installed, `manual-qa` and the `qa-run` skill have persistent two-tier memory — the login dance, ports and flags of *this* repo (gitignored, shared across worktrees) plus best practices promoted to `~/.claude/agent-memory/` — so the second run in a project skips what the first one had to discover.
+With [`memory/`](../memory/README.md) installed, `manual-qa` and the `qa-run` skill have persistent per-repo memory — the login dance, ports and flags of *this* repo (gitignored, shared across worktrees) — so the second run in a project skips what the first one had to discover.
 
 One agent, **two modes × two platforms**, both picked from how you ask:
 
@@ -51,7 +51,7 @@ The login ping is the one interactive escape hatch: if a flow needs a login but 
 |-------|------|------|
 | `agents/manual-qa.md` | global agent | drives the browser **or a native device** (T3 Code device tools; Orca / Xcode outside T3) like a human QA; reports PASS/FAIL; no code edits, no test files |
 | `skills/qa-run/` | skill | orchestrator: gathers + remembers per-app URL/login + project DB, then invokes `manual-qa` |
-| `skills/playwright-qa/` | skill | the browser playbook — the navigate→snapshot→act→assert loop, network/viewport control, and the Orca fallback |
+| `skills/qa-run/references/` | reference files | what `manual-qa` reads once it has picked a mode or platform: `web-driver.md` (visible browser, the Orca fallback), `api-mode.md`, `design-mode.md`, `native.md` |
 | `templates/qa.local.json.example` | template | shape of the per-project memory file |
 
 ## Install — just send this README to Claude Code
@@ -70,8 +70,8 @@ You don't run anything. Paste this file (or its URL) into **Claude Code** and sa
 >    ```bash
 >    bash ~/.ai-tools/qa/install.sh
 >    ```
->    It symlinks the `manual-qa` agent + `playwright-qa` and `qa-run` skills into `~/.claude/`, then registers the **Playwright MCP** at user scope (`claude mcp add -s user playwright -- npx @playwright/mcp@latest --headless`) and, on macOS with Xcode installed, the **Xcode MCP** for native iOS QA outside T3 Code (`claude mcp add -s user --transport stdio xcode -- xcrun mcpbridge`). T3 Code's device tools need no install. The install is idempotent — symlinks mean a later `git pull` updates everything, and an already-registered MCP is left alone.
-> 4. **Verify:** `claude mcp get playwright` shows *Connected* (and `claude mcp get xcode` on macOS); `ls -la ~/.claude/agents/manual-qa.md ~/.claude/skills/playwright-qa ~/.claude/skills/qa-run` are symlinks into `~/.ai-tools/qa`.
+>    It symlinks the `manual-qa` agent and the `qa-run` skill (with its reference files) into `~/.claude/`, then registers the **Playwright MCP** at user scope (`claude mcp add -s user playwright -- npx @playwright/mcp@latest --headless`) and, on macOS with Xcode installed, the **Xcode MCP** for native iOS QA outside T3 Code (`claude mcp add -s user --transport stdio xcode -- xcrun mcpbridge`). T3 Code's device tools need no install. The install is idempotent — symlinks mean a later `git pull` updates everything, and an already-registered MCP is left alone.
+> 4. **Verify:** `claude mcp get playwright` shows *Connected* (and `claude mcp get xcode` on macOS); `ls -la ~/.claude/agents/manual-qa.md ~/.claude/skills/qa-run` are symlinks into `~/.ai-tools/qa`.
 > 5. **Report back to the user** — confirm it's installed, then explain how it works in this simple step-by-step (paraphrase naturally, keep it short):
 >
 >    > ✅ **Installed.** Restart Claude Code once so the browser tools and the QA agent load.
@@ -146,6 +146,8 @@ Your choices live in `<project>/.claude/qa.local.json` (see `templates/qa.local.
 
 ## How the capture tools split
 
+The agent's own prompt carries only the role, the charter and the rules. The commands for each tool below live in `skills/qa-run/references/` (`web-driver.md` for the two browser rows, `native.md` for the three native ones), and the agent reads a file only once it has picked that mode or platform.
+
 | Tool | Used for |
 |------|----------|
 | **Playwright MCP** | web QA in a real browser — flows, forms, forced error states (network mocking), mobile/offline/geo, screenshots. Required; works everywhere. |
@@ -177,7 +179,7 @@ A project can ship its own `.claude/agents/manual-qa.md` to specialize the agent
 ## Uninstall
 
 ```bash
-rm ~/.claude/agents/manual-qa.md ~/.claude/skills/playwright-qa ~/.claude/skills/qa-run
+rm ~/.claude/agents/manual-qa.md ~/.claude/skills/qa-run
 claude mcp remove playwright -s user
 claude mcp remove xcode -s user   # only if you installed native iOS QA
 rm -rf ~/.ai-tools
