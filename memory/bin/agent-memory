@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-memory — two-tier persistent memory for Claude Code subagents and skills. Contract: memory/README.md.
+# agent-memory — per-repo persistent memory for Claude Code subagents and skills. Contract: memory/README.md.
 set -u
 
 self=$0
@@ -10,8 +10,8 @@ BIN_DIR=$(cd "$(dirname "$self")" && pwd)
 SELF="$BIN_DIR/$(basename "$self")"
 PROTOCOL="$BIN_DIR/../protocol.md"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}"
-GLOBAL="$CLAUDE_DIR/agent-memory"
-LOG="$GLOBAL/.log"
+STATE="$CLAUDE_DIR/agent-memory"
+LOG="$STATE/.log"
 NOW=$(date +%s)
 TODAY=$(date +%Y-%m-%d)
 TAB=$(printf '\t')
@@ -20,11 +20,11 @@ EVOLVE_CHANGED=${AGENT_MEMORY_EVOLVE_CHANGED:-15}
 EVOLVE_DAYS=${AGENT_MEMORY_EVOLVE_DAYS:-7}
 LOCK_TTL=${AGENT_MEMORY_LOCK_TTL_MIN:-60}
 DECAY_DAYS=${AGENT_MEMORY_DECAY_DAYS:-90}
-DECAY_GLOBAL=${AGENT_MEMORY_DECAY_DAYS:-180}
 FILE_CAP=4096
 DESC_CAP=140
-CTX_GLOBAL_LINES=20
 CTX_SHARED_LINES=15
+MIGRATE='backend-engineer:engineer frontend-engineer:engineer automation-qa:engineer backend-reviewer:reviewer frontend-reviewer:reviewer architect:_skills/architect'
+MIGRATE_LOCK_TTL=5
 SECRET_RE='AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|ghp_|xox[baprs]-|Bearer [A-Za-z0-9._-]{20,}|password=[^$<{[:space:]]{4,}|token=[A-Za-z0-9._-]{8,}|[?&](key|secret|token)=[A-Za-z0-9._-]{8,}|://[^/[:space:]:]+:[^@[:space:]]+@'
 CWD=$PWD
 IN=""
@@ -39,23 +39,22 @@ read_stdin() { [ -t 0 ] || IN=$(cat); }
 has_fm() { awk '{sub(/\r$/,"")} NR==1{if($0!="---"){exit};next} /^---[ \t]*$/{ok=1;exit} END{exit !ok}' "$1"; }
 fm() { awk -v k="$2:" '{sub(/\r$/,"")} NR==1{next} /^---[ \t]*$/{exit} index($0,k)==1{v=substr($0,length(k)+1);gsub(/^[ \t]+|[ \t]+$/,"",v);gsub(/^["\047]|["\047]$/,"",v);print v;exit}' "$1"; }
 fm_type() { awk '{sub(/\r$/,"")} NR==1{next} /^---[ \t]*$/{exit} /^metadata:/{m=1;next} /^[^ \t]/{m=0} m&&/^[ \t]+type:/{sub(/^[ \t]+type:[ \t]*/,"");print;exit}' "$1"; }
-body_first() { awk '{sub(/\r$/,"")} NR==1&&$0=="---"{f=1;next} f==1&&/^---[ \t]*$/{f=2;next} f==2&&NF{print;exit}' "$1"; }
 num() { case "$1" in ''|*[!0-9]*) echo 0;; *) echo "$1";; esac; }
 is_date() { case "$1" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) return 0;; esac; return 1; }
 esc() { printf '%s' "$1" | sed 's/[&|\\]/\\&/g'; }
-is_global() { case "$(real "$1")" in "$(real "$GLOBAL")"/*) return 0;; esac; return 1; }
 cap_for() {
   [ -n "${AGENT_MEMORY_INDEX_CAP:-}" ] && { echo "$AGENT_MEMORY_INDEX_CAP"; return; }
   [ "$(basename "$1")" = _shared ] && { echo 30; return; }
-  is_global "$1" && { echo 40; return; }
   echo 60
 }
 index_lines() { if [ -f "$1" ] && grep -q '^- ' "$1"; then grep '^- ' "$1" | head -n "$2"; else echo "(empty)"; fi; }
-inject_index() {  # <MEMORY.md> <max lines>: the head of an index plus a pointer to the rest
+inject_index() {  # <MEMORY.md> <max lines>: the head of an index plus how to search what it leaves out
   index_lines "$1" "$2"
   [ -f "$1" ] || return 0
-  total=$(num "$(grep -c '^- ' "$1" 2>/dev/null)")
-  [ "$total" -gt "$2" ] && echo "… $((total - $2)) more: Read $1"
+  idir=$(dirname "$1"); lines=$(num "$(grep -c '^- ' "$1" 2>/dev/null)"); files=$(count_topics "$idir")
+  shown=$lines; [ "$shown" -gt "$2" ] && shown=$2
+  { [ "$lines" -gt "$2" ] || [ "$files" -gt "$(cap_for "$idir")" ]; } && [ "$files" -gt "$shown" ] \
+    && echo "… $((files - shown)) more on disk: rg -l \"<term>\" $idir"
   return 0
 }
 topics() { for f in "$1"/*.md; do [ -f "$f" ] || continue; case ${f##*/} in MEMORY.md|inbox.md) continue;; *) echo "$f";; esac; done; }
@@ -70,8 +69,7 @@ tier_dirs() {
     echo "$d"
   done
 }
-registry() { [ -f "$GLOBAL/.registry" ] && echo "$GLOBAL/.registry" || echo /dev/null; }
-log() { mkdir -p "$GLOBAL" 2>/dev/null; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
+log() { mkdir -p "$STATE" 2>/dev/null; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
 
 locate() {
   MAIN=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || MAIN=$CWD
@@ -117,15 +115,25 @@ take_lock() {
 
 # ---------- subcommands ----------
 link_local() {  # make <base>/.claude/agent-memory-local a symlink to $PROJ, merging a real dir into $PROJ first
+  local llock="$CURATOR/link.lock"
   wt="$1/.claude/agent-memory-local"; mkdir -p "$1/.claude"
   if [ -d "$wt" ] && [ ! -L "$wt" ]; then
-    (cd "$wt" && find . -type f) | while IFS= read -r f; do
-      dest="$PROJ/${f#./}"; mkdir -p "$(dirname "$dest")"
-      [ -e "$dest" ] && dest="$dest.merged-$NOW"
-      mv "$wt/$f" "$dest"
-    done
-    rm -rf "$wt"
+    # One merge at a time: a second hook would move files through the link the first one just made.
+    find "$llock" -maxdepth 0 -mmin +"$MIGRATE_LOCK_TTL" -exec rmdir {} \; 2>/dev/null
+    mkdir "$llock" 2>/dev/null || return 0
+    if [ -d "$wt" ] && [ ! -L "$wt" ]; then
+      (cd "$wt" && find . -type f) | while IFS= read -r f; do
+        dest="$PROJ/${f#./}"
+        [ "$wt/$f" -ef "$dest" ] && continue
+        mkdir -p "$(dirname "$dest")"
+        [ -e "$dest" ] && dest="$dest.merged-$NOW"
+        mv -n "$wt/$f" "$dest"
+      done
+      find "$wt" -depth -type d -exec rmdir {} \; 2>/dev/null
+    fi
+    rmdir "$llock" 2>/dev/null
   fi
+  [ -e "$wt" ] && [ ! -L "$wt" ] && return 0
   # -n: concurrent hooks race here, and plain ln follows a link another hook just made, nesting a self-link inside $PROJ.
   [ "$(readlink "$wt" 2>/dev/null)" = "$PROJ" ] || ln -sfn "$PROJ" "$wt"
 }
@@ -139,19 +147,97 @@ exclude_project_dir() {
   echo '.claude/agent-memory-local/' >> "$ex" 2>/dev/null
   return 0
 }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+outside_state() {  # <path>: the cross-repo state dir is never modified
+  local p=$1 s
+  [ -d "$p" ] || p=$(dirname "$p")
+  p=$(real "$p"); s=$(real "$STATE")
+  case "$p/" in "$s"/*) echo "agent-memory: $1 is under the state dir $s, which is never modified" >&2; return 1;; esac
+}
+lacking() { awk 'FILENAME==ARGV[1]{have[$0];next} !($0 in have)' "$1" "$2"; }  # <file> <other>: lines of <other> that <file> lacks
+migrate_ready() {  # <from> <to>
+  local s="$PROJ/$1" d="$PROJ/$2"
+  [ -d "$s" ] && [ ! -L "$s" ] && [ ! -L "$d" ] && [ ! "$s" -ef "$d" ] || return 1
+  agent_file "$1" >/dev/null && return 1
+  [ -f "$MAIN/.claude/agents/$1.md" ] && return 1
+  case $2 in _skills/*) [ -f "$CLAUDE_DIR/skills/${2#_skills/}/SKILL.md" ];; *) has_memory "$2";; esac
+}
+move_in() {  # <file> <from> <to> [name in the target]
+  local rel=${4:-${1#"$PROJ/$2/"}} stem ext dest i=1
+  stem=${rel%.md}; ext=${rel#"$stem"}; stem=${stem%".from-$2"}; dest="$PROJ/$3/$rel"
+  while exists "$dest"; do
+    if [ "$i" = 1 ]; then rel="$stem.from-$2$ext"; else rel="$stem.from-$2-$i$ext"; fi
+    dest="$PROJ/$3/$rel"; i=$((i + 1))
+  done
+  [ -d "${dest%/*}" ] || mkdir -p "${dest%/*}" || return 1
+  printf '%s\t%s\t%s\t%s\n' "$TODAY" "$2" "$3" "$rel" >> "$CURATOR/migrated.tsv" || return 1
+  # A hard link fails on a taken name where mv -n would check first and rename second.
+  if ln -P "$1" "$dest" 2>/dev/null; then rm -f "$1" || { rm -f "$dest"; return 1; }
+  else mv -n "$1" "$dest" && ! exists "$1"; fi
+}
+append_in() {  # <name> <from> <to>
+  local s="$PROJ/$2/$1" d="$PROJ/$3/$1"
+  [ -f "$s" ] && [ ! "$s" -ef "$d" ] || return 1
+  if [ -s "$s" ]; then
+    printf '%s\t%s\t%s\t%s\n' "$TODAY" "$2" "$3" "$1" >> "$CURATOR/migrated.tsv" || return 1
+    : >> "$d" || return 1
+    [ -s "$d" ] && [ -n "$(tail -c1 "$d")" ] && echo >> "$d"
+    lacking "$d" "$s" >> "$d"
+    [ -z "$(lacking "$d" "$s")" ] || return 1
+  fi
+  rm -f "$s"
+}
+migrate_dir() {  # <from> <to>: true when the target index is now out of date
+  local src="$PROJ/$1" f moved=0
+  mkdir -p "$PROJ/$2" || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] && move_in "$f" "$1" "$2" && moved=$((moved + 1))
+  done <<EOF
+$(topics "$src"; [ -d "$src/archive" ] && find "$src/archive" ! -type d)
+EOF
+  for f in inbox.md stats.tsv; do append_in "$f" "$1" "$2" && moved=$((moved + 1)); done
+  [ -f "$src/MEMORY.md" ] && [ "$(count_topics "$src")" = 0 ] \
+    && move_in "$src/MEMORY.md" "$1" "$2" "archive/MEMORY.from-$1.md" && moved=$((moved + 1))
+  [ "$moved" != 0 ]
+}
+retire_dir() {  # <from>
+  local src="$PROJ/$1"
+  [ -d "$src/archive" ] && find "$src/archive" -depth -type d -exec rmdir {} \; 2>/dev/null
+  rmdir "$src" 2>/dev/null
+}
+cmd_migrate() {
+  local pair from to sources="" targets="" mlock="$CURATOR/migrate.lock"
+  opted_out && return 0
+  for pair in $MIGRATE; do
+    from=${pair%%:*}; to=${pair#*:}
+    migrate_ready "$from" "$to" || continue
+    if [ -z "$sources" ]; then
+      find "$mlock" -maxdepth 0 -mmin +"$MIGRATE_LOCK_TTL" -exec rmdir {} \; 2>/dev/null
+      mkdir "$mlock" 2>/dev/null || return 0
+    fi
+    sources="$sources $from"
+    migrate_dir "$from" "$to" && case " $targets " in *" $to "*) ;; *) targets="$targets $to";; esac
+  done
+  for from in $sources; do retire_dir "$from"; done
+  [ -z "$sources" ] || rmdir "$mlock"
+  # Indexing comes last: a hook killed here has nothing left to redo on the next start.
+  for to in $targets; do cmd_index "$PROJ/$to"; done
+  return 0
+}
 cmd_ensure() {
-  mkdir -p "$PROJ/_shared" "$PROJ/_skills" "$CURATOR" "$GLOBAL/_skills" || return 1
+  mkdir -p "$PROJ/_shared" "$PROJ/_skills" "$CURATOR" || return 1
   [ -L "$PROJ/agent-memory-local" ] && rm -f "$PROJ/agent-memory-local"
   names="$*"; [ -n "$names" ] || names=$(memory_agents)
-  for a in $names; do mkdir -p "$PROJ/$a" "$GLOBAL/$a"; done
+  for a in $names; do mkdir -p "$PROJ/$a"; done
   exclude_project_dir
   # The harness resolves `memory: local` against the session cwd, so a worktree and a subdirectory launch both need the link.
   rm_main=$(real "$MAIN")
   for base in "$TOP" "$(real "$CWD")"; do
     [ "$(real "$base")" = "$rm_main" ] || link_local "$base"
   done
-  touch "$GLOBAL/.registry"
-  grep -qxF "$MAIN" "$GLOBAL/.registry" || echo "$MAIN" >> "$GLOBAL/.registry"
+  mkdir -p "$STATE" && touch "$STATE/.registry"
+  grep -qxF "$MAIN" "$STATE/.registry" || echo "$MAIN" >> "$STATE/.registry"
+  cmd_migrate
 }
 
 cmd_context() {
@@ -160,19 +246,20 @@ cmd_context() {
   case "$1" in --agent) rel=$name;; --skill) kind=skill; rel="_skills/$name";; *) return 2;; esac
   [ -f "$PROTOCOL" ] || { echo "protocol.md not found at $PROTOCOL" >&2; return 1; }
   cmd_ensure "$rel"
-  pdir="$PROJ/$rel"; gdir="$GLOBAL/$rel"; sdir="$PROJ/_shared"
+  pdir="$PROJ/$rel"; sdir="$PROJ/_shared"
   if [ "$kind" = skill ]; then autoload="Nothing is auto-loaded for a skill: Read \`$pdir/MEMORY.md\` now (skip if missing), before your first step."
   else autoload='Your harness "Persistent Agent Memory" section points here and its index is already in your context.'; fi
   sed -e "s|{{AGENT}}|$(esc "$name")|g" -e "s|{{KIND}}|$kind|g" -e "s|{{REPO}}|$(esc "$SLUG")|g" -e "s|{{DATE}}|$TODAY|g" \
-      -e "s|{{PROJECT_DIR}}|$(esc "$pdir")|g" -e "s|{{GLOBAL_DIR}}|$(esc "$gdir")|g" -e "s|{{SHARED_DIR}}|$(esc "$sdir")|g" \
+      -e "s|{{PROJECT_DIR}}|$(esc "$pdir")|g" -e "s|{{SHARED_DIR}}|$(esc "$sdir")|g" \
       -e "s|{{AUTOLOAD}}|$(esc "$autoload")|g" "$PROTOCOL"
-  printf '\n## GLOBAL index\n'; inject_index "$gdir/MEMORY.md" "$CTX_GLOBAL_LINES"
   printf '\n## SHARED index\n'; inject_index "$sdir/MEMORY.md" "$CTX_SHARED_LINES"
 }
 
 cmd_index() {
   dir=${1%/}; [ -d "$dir" ] || { echo "index: no such dir $dir" >&2; return 1; }
-  cap=$(cap_for "$dir"); tmp=$(mktemp "$dir/.MEMORY.XXXXXX")
+  outside_state "$dir" || return 1
+  idx_tmp=; trap '[ -z "$idx_tmp" ] || rm -f "$idx_tmp"; exit 1' HUP INT TERM
+  cap=$(cap_for "$dir"); idx_tmp=$(mktemp "$dir/.MEMORY.XXXXXX")
   topics "$dir" | while IFS= read -r f; do
     has_fm "$f" || continue
     [ "$(fm "$f" stale)" = true ] && continue
@@ -183,17 +270,18 @@ cmd_index() {
   done | sort -t "$TAB" -k1,1nr -k2,2nr -k3,3r -k4,4 | awk -F '\t' -v cap="$cap" -v dir="$dir" -v dcap="$DESC_CAP" '
     NR<=cap { t=$4; gsub(/-/," ",t); d=$6; if (length(d)>dcap) d=substr(d,1,dcap-1) "…"; printf "- [%s](%s) — %s\n", toupper(substr(t,1,1)) substr(t,2), $5, d; next }
     { over=over " " $5 }
-    END { if (over!="") print "index: " dir " has " NR-cap " entries beyond cap " cap " (left on disk):" over > "/dev/stderr" }' > "$tmp"
-  mv "$tmp" "$dir/MEMORY.md"
+    END { if (over!="") print "index: " dir " has " NR-cap " entries beyond cap " cap " (left on disk):" over > "/dev/stderr" }' > "$idx_tmp"
+  mv "$idx_tmp" "$dir/MEMORY.md"
+  trap - HUP INT TERM
 }
 
 FOUND=0; FIX=0
 finding() { echo "$1 $2 — $3"; [ "$1" = INFO ] || FOUND=1; }
 do_archive() { mkdir -p "$(dirname "$1")/archive" && mv "$1" "$(dirname "$1")/archive/"; }
 lint_dir() {
-  d=${1%/}; idx="$d/MEMORY.md"; cap=$(cap_for "$d"); maxseen=2; days=$DECAY_DAYS
-  is_global "$d" && { maxseen=3; days=$DECAY_GLOBAL; }
-  cutoff=$(epoch_date $((NOW - days * 86400)))
+  d=${1%/}; outside_state "$d" || return 1
+  idx="$d/MEMORY.md"; cap=$(cap_for "$d")
+  cutoff=$(epoch_date $((NOW - DECAY_DAYS * 86400)))
   if [ -f "$idx" ]; then
     while IFS= read -r f; do
       [ -n "$f" ] && [ ! -f "$d/$f" ] && finding ERROR "$idx" "index line points at missing $f"
@@ -219,7 +307,7 @@ EOF
     elif [ -f "$idx" ] && ! grep -qF "]($b)" "$idx"; then finding WARN "$f" "not in index"; fi
     [ "$(fm "$f" pinned)" = true ] && continue
     s=$(num "$(fm "$f" seen)"); lv=$(fm "$f" last_verified); is_date "$lv" || lv=$(epoch_date "$(mtime "$f")")
-    if [ "$s" -le "$maxseen" ] && [[ $lv < $cutoff ]]; then
+    if [ "$s" -le 2 ] && [[ $lv < $cutoff ]]; then
       finding WARN "$f" "decay candidate (last_verified $lv, seen $s)"
       [ "$FIX" = 1 ] && do_archive "$f"
     fi
@@ -231,12 +319,12 @@ cmd_lint() {
   dirs=""
   for a; do case $a in --fix) FIX=1;; *) dirs="$dirs
 $a";; esac; done
-  [ -n "$dirs" ] || dirs="$(tier_dirs "$PROJ")
-$(tier_dirs "$GLOBAL")"
-  while IFS= read -r d; do [ -n "$d" ] && lint_dir "$d"; done <<EOF
+  [ -n "$dirs" ] || dirs=$(tier_dirs "$PROJ")
+  refused=0
+  while IFS= read -r d; do [ -n "$d" ] && { lint_dir "$d" || refused=1; }; done <<EOF
 $dirs
 EOF
-  [ "$FIX" = 1 ] || [ "$FOUND" = 0 ]
+  [ "$refused" = 0 ] && { [ "$FIX" = 1 ] || [ "$FOUND" = 0 ]; }
 }
 
 compute_check() {
@@ -277,11 +365,9 @@ $(tier_dirs "$PROJ")
 EOF
   echo "pending inbox $PENDING · changed since run $CHANGED · days since run ${DAYS/null/never} · locked $LOCKED"
   echo "evolve due: $DUE ($REASON)"
-  echo "global:  $GLOBAL"
-  while IFS= read -r d; do [ -n "$d" ] && tier_line "${d#$GLOBAL/}" "$d"; done <<EOF
-$(tier_dirs "$GLOBAL")
-EOF
-  echo "registry $(grep -c . "$GLOBAL/.registry" 2>/dev/null || echo 0) repos · vetoed $(grep -c . "$GLOBAL/.vetoed" 2>/dev/null || echo 0)"
+  left=""; for pair in $MIGRATE; do migrate_ready "${pair%%:*}" "${pair#*:}" && left="$left ${pair%%:*}"; done
+  [ -z "$left" ] || echo "migration leftovers (files it does not move stay in place):$left"
+  echo "registry $(nonblank "$STATE/.registry") repos ($STATE/.registry)"
 }
 cmd_report() {
   echo "# agent-memory curator briefing — $TODAY"
@@ -289,59 +375,22 @@ cmd_report() {
   while IFS= read -r d; do [ -n "$d" ] && tier_line "${d#$PROJ/}" "$d" "$CURATOR/last-run"; done <<EOF
 $(tier_dirs "$PROJ")
 EOF
-  echo "registry repos:"; while IFS= read -r r; do [ -n "$r" ] && { [ -d "$r" ] && echo "  $r" || echo "  $r (missing)"; }; done < "$(registry)"
-  echo "GLOBAL tier: $GLOBAL"
-  while IFS= read -r d; do [ -n "$d" ] && tier_line "${d#$GLOBAL/}" "$d" "$GLOBAL/.last-run"; done <<EOF
-$(tier_dirs "$GLOBAL")
-EOF
-  echo "vetoed (never re-promote):"; sed 's/^/  /' "$GLOBAL/.vetoed" 2>/dev/null
-  echo "thresholds: inbox >= $EVOLVE_INBOX · changed >= $EVOLVE_CHANGED · days >= $EVOLVE_DAYS (with >= 1 change) · lock TTL $LOCK_TTL min · index cap 60 / 40 global / 30 shared · file cap $FILE_CAP B · decay $DECAY_DAYS d / $DECAY_GLOBAL d global"
+  echo "thresholds: inbox >= $EVOLVE_INBOX · changed >= $EVOLVE_CHANGED · days >= $EVOLVE_DAYS (with >= 1 change) · lock TTL $LOCK_TTL min · index cap 60 / 30 shared · file cap $FILE_CAP B · decay $DECAY_DAYS d"
   cat <<EOF
 commands (zero-token, run from $MAIN):
   agent-memory index <dir>            rebuild one MEMORY.md from frontmatter
-  agent-memory lint --fix [dir ...]   rebuild every index, archive decay candidates
+  agent-memory lint --fix [dir ...]   rebuild every index, archive decayed entries
   agent-memory archive <file>         retire one topic file into its archive/
-  agent-memory candidates             promotion groups across the registry (PROMOTE? = act)
   agent-memory curator-done           stamp last-run and release the lock (always last)
 EOF
 }
 
-cmd_candidates() {
-  tmp=$(mktemp "${TMPDIR:-/tmp}/agent-memory.XXXXXX")
-  while IFS= read -r r; do
-    [ -n "$r" ] && [ -d "$r/.claude/agent-memory-local" ] || continue
-    rslug="$(basename "$(dirname "$r")")/$(basename "$r")"
-    while IFS= read -r d; do
-      [ -n "$d" ] || continue
-      topics "$d" | while IFS= read -r f; do
-        has_fm "$f" || continue
-        s=$(num "$(fm "$f" seen)")
-        [ "$(fm "$f" scope)" = general ] || [ "$s" -ge 3 ] || continue
-        norm=$(body_first "$f" | tr 'A-Z' 'a-z' | sed -E 's/\. .*//; s#[^[:space:]]*/[^[:space:]]*#*#g; s/[0-9]+/*/g')
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$norm" "${d#$r/.claude/agent-memory-local/}" "$(basename "$f" .md)" "$rslug" "$s" "$(fm "$f" promoted)"
-      done
-    done <<EOF
-$(tier_dirs "$r/.claude/agent-memory-local")
-EOF
-  done < "$(registry)" | sort -t "$TAB" -k1,1 -k4,4 > "$tmp"
-  awk -F '\t' -v vf="$GLOBAL/.vetoed" '
-    BEGIN { while ((getline l < vf) > 0) veto[l]=1 }
-    function flush() { if (!n) return; tag=""; if (repos>=2 && !prom && !vet) tag="   PROMOTE?"; print "## " key tag; printf "%s", buf; print ""; n=0; buf=""; repos=0; prom=0; vet=0; delete seen }
-    $1!=key { flush(); key=$1 }
-    { n++; buf=buf sprintf("  %s · %s · %s · seen %s\n", $2, $3, $4, $5); if (!($4 in seen)) { seen[$4]=1; repos++ }; if ($6=="true") prom=1; if (($2 "/" $3) in veto) vet=1 }
-    END { flush() }' "$tmp"
-  rm -f "$tmp"
-}
-
-cmd_archive() { [ -f "$1" ] || { echo "archive: no such file $1" >&2; return 1; }; do_archive "$1" && cmd_index "$(dirname "$1")"; }
-cmd_veto() {
-  [ $# -eq 2 ] || { echo "usage: agent-memory veto <agent> <slug>" >&2; return 2; }
-  mkdir -p "$GLOBAL/$1"; touch "$GLOBAL/.vetoed"
-  grep -qxF "$1/$2" "$GLOBAL/.vetoed" || echo "$1/$2" >> "$GLOBAL/.vetoed"
-  rm -f "$GLOBAL/$1/$2.md"; cmd_index "$GLOBAL/$1"
+cmd_archive() {
+  [ -f "$1" ] || { echo "archive: no such file $1" >&2; return 1; }
+  outside_state "$1" && do_archive "$1" && cmd_index "$(dirname "$1")"
 }
 cmd_lock() { take_lock || { echo "locked: $CURATOR/lock" >&2; return 1; }; }
-cmd_curator_done() { mkdir -p "$CURATOR" "$GLOBAL"; echo "$NOW" > "$CURATOR/last-run"; echo "$NOW" > "$GLOBAL/.last-run"; rm -rf "$CURATOR/lock"; }
+cmd_curator_done() { mkdir -p "$CURATOR"; echo "$NOW" > "$CURATOR/last-run"; rm -rf "$CURATOR/lock"; }
 
 # ---------- hook entries ----------
 hook_setup() { read_stdin; c=$(jval .cwd); [ -d "$c" ] && CWD=$c; in_work_tree || return 1; locate; ! opted_out; }
@@ -403,7 +452,7 @@ cmd_selfcheck() {
   t() { d=$1; shift; if "$@" >/dev/null 2>&1; then ok; else echo "FAIL $((n+1)): $d"; exit 1; fi; }
   run() { (cd "$1" && shift && "$SELF" "$@"); }
   hookin() { d=$1; c=$2; shift 2; jq -nc '$ARGS.named' --arg cwd "$d" "$@" | (cd "$d" && "$SELF" "$c"); }
-  repo="$tmp/acme/my repo"; wt="$repo/.claude/worktrees/wt1"; proj="$repo/.claude/agent-memory-local"
+  repo="$tmp/acme/my repo"; wt="$repo/.claude/worktrees/wt1"; proj="$repo/.claude/agent-memory-local"; state="$CLAUDE_CONFIG_DIR/agent-memory"
   mkdir -p "$CLAUDE_CONFIG_DIR/agents" "$repo"
   printf -- '---\nname: architect\nmemory: local\n---\n' > "$CLAUDE_CONFIG_DIR/agents/architect.md"
   printf -- '---\r\nname: crlfagent\r\nmemory: local\r\n---\r\n' > "$CLAUDE_CONFIG_DIR/agents/crlfagent.md"
@@ -423,7 +472,7 @@ cmd_selfcheck() {
   t "ensure links worktree" test -L "$wt/.claude/agent-memory-local"
   t "ensure merges real dir into MAIN" test -f "$proj/architect/old.md"
   t "ensure registers MAIN" grep -qxF "$repo" "$CLAUDE_CONFIG_DIR/agent-memory/.registry"
-  t "ensure creates global agent dir" test -d "$CLAUDE_CONFIG_DIR/agent-memory/architect"
+  t "ensure creates no per-agent dir under the state dir" test ! -e "$state/architect" -a ! -e "$state/_skills"
   mkdir -p "$repo/apps/web"; run "$repo/apps/web" ensure
   t "ensure links a subdirectory launch to MAIN" test "$(readlink "$repo/apps/web/.claude/agent-memory-local")" = "$proj"
   t "ensure never links MAIN to itself" test ! -L "$proj"
@@ -446,6 +495,21 @@ cmd_selfcheck() {
   bare="$tmp/bare.git"; git init -q --bare "$bare"
   run "$bare" ensure; run "$bare" ensure
   t "ensure adds the exclude line at most once in a bare repo" test "$(grep -cxF '.claude/agent-memory-local/' "$bare/info/exclude" 2>/dev/null || echo 0)" -le 1
+
+  wt3="$repo/.claude/worktrees/wt3"; w3="$wt3/.claude/agent-memory-local"; g worktree add -q "$wt3" -b wt3
+  mkdir -p "$w3/blocked"; echo only-copy > "$w3/blocked/keep.md"; ln -s keep.md "$w3/blocked/alias.md"; echo file > "$proj/blocked"
+  run "$wt3" ensure 2>/dev/null
+  t "ensure keeps a worktree's real dir when a file cannot be merged" test "$(cat "$w3/blocked/keep.md")" = only-copy -a -L "$w3/blocked/alias.md" -a ! -L "$w3"
+  rm "$proj/blocked" "$w3/blocked/alias.md"; run "$wt3" ensure
+  t "ensure links the worktree once its real dir has drained" test -L "$w3" -a "$(cat "$proj/blocked/keep.md")" = only-copy
+  rm "$proj/blocked/keep.md"; rmdir "$proj/blocked"
+
+  wt4="$repo/.claude/worktrees/wt4"; w4="$wt4/.claude/agent-memory-local"; g worktree add -q "$wt4" -b wt4
+  mkdir -p "$w4/held" "$proj/.curator/link.lock"; echo mine > "$w4/held/note.md"; run "$wt4" ensure
+  t "ensure leaves a worktree's real dir alone while another merge holds the lock" test "$(cat "$w4/held/note.md")" = mine -a ! -L "$w4" -a ! -e "$proj/held/note.md"
+  rmdir "$proj/.curator/link.lock"; run "$wt4" ensure
+  t "ensure merges and links the worktree once the lock is free" test -L "$w4" -a "$(cat "$proj/held/note.md")" = mine -a ! -e "$proj/.curator/link.lock"
+  rm "$proj/held/note.md"; rmdir "$proj/held"
 
   idx="$tmp/idx dir"; mkdir -p "$idx"
   entry "$idx/a-fact.md" a-fact 2 2026-01-01; entry "$idx/b-fact.md" b-fact 5 2026-01-01
@@ -491,6 +555,9 @@ cmd_selfcheck() {
   ctx=$(run "$repo" context --skill 'r&d')
   t "context escapes sed specials in paths" not grep -q '{{' <<<"$ctx"
   t "context names the skill dir" grep -qF "$proj/_skills/r&d" <<<"$ctx"
+  t "context has no GLOBAL section" not grep -qi global <<<"$ctx"
+  t "protocol keeps the veto note and the used-entries list" test "$(grep -c -e 'the user vetoes by deleting the file' -e 'private list of the entries you act on' <<<"$ctx")" = 2
+  t "protocol stays within its byte budget" test "$(wc -c < "$PROTOCOL")" -le 3800
   t "context tells a skill to Read its index" grep -q 'Nothing is auto-loaded for a skill' <<<"$ctx"
   t "context tells an agent its index is loaded" grep -q 'already in your context' <<<"$(run "$repo" context --agent architect)"
 
@@ -545,6 +612,136 @@ memory: recalled 3 used 1 saved 1 repeats 0"
   t "opt-out silences session-start" test -z "$(hookin "$wt" session-start)"
   t "opt-out silences subagent-start" test -z "$(hookin "$wt" subagent-start --arg agent_type architect)"
   t "opt-out silences subagent-stop" test -z "$(hookin "$wt" subagent-stop --arg agent_type architect)"
+
+  m="$tmp/acme/merge repo"; mw="$m/.claude/worktrees/w"; mp="$m/.claude/agent-memory-local"; mc="$mp/.curator"
+  gm() { git -C "$m" -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+  mkdir -p "$m" && gm init -q && echo hi > "$m/README.md" && gm add -A && gm commit -qm init && gm worktree add -q "$mw" -b w || { echo "FAIL: git setup for the migration"; exit 1; }
+  agentfile() { mkdir -p "$(dirname "$1")"; printf -- '---\nname: %s\nmemory: local\n---\n' "$(basename "$1" .md)" > "$1"; }
+  moved() { awk -F '\t' -v f="$1" -v to="$2" -v n="$3" '$2==f&&$3==to&&$4==n' "$mc/migrated.tsv" 2>/dev/null | grep -c .; }
+  snap() { (cd "$mp" && find . -type f -exec cksum {} + | sort; find . | sort); }
+  mkdir -p "$mp/backend-engineer/archive" "$mp/frontend-engineer" "$mp/engineer" "$mp/architect"
+  entry "$mp/backend-engineer/api-port.md" api-port 3 "$TODAY"
+  entry "$mp/backend-engineer/dup.md" dup 3 "$TODAY" '' "backend says"
+  entry "$mp/backend-engineer/archive/gone.md" gone 0 2020-01-01
+  entry "$mp/frontend-engineer/dup.md" dup 2 "$TODAY" '' "frontend says"
+  entry "$mp/architect/plan-style.md" plan-style 3 "$TODAY"
+  echo '- 2026-01-01 | kind:env | audience:self | backend line | evidence: x' > "$mp/backend-engineer/inbox.md"
+  printf -- '- engineer line' > "$mp/engineer/inbox.md"
+  printf '2026-01-01\tb1\t3\t1\t1\t0\n' > "$mp/backend-engineer/stats.tsv"
+  printf '2026-01-02\te1\t1\t0\t0\t0\n' > "$mp/engineer/stats.tsv"
+  run "$m" index "$mp/backend-engineer"
+
+  run "$m" ensure
+  t "migration waits until the new agent is installed" test -f "$mp/backend-engineer/api-port.md" -a -f "$mp/frontend-engineer/dup.md" -a ! -e "$mc/migrated.tsv"
+  agentfile "$CLAUDE_CONFIG_DIR/agents/engineer.md"; agentfile "$m/.claude/agents/backend-engineer.md"
+  AGENT_MEMORY=off run "$m" ensure
+  t "opt-out blocks the migration" test -f "$mp/frontend-engineer/dup.md" -a ! -e "$mc/migrated.tsv"
+  run "$m" ensure
+  t "migration waits while the old agent file is still installed" test -f "$mp/backend-engineer/api-port.md" -a -f "$mp/engineer/dup.md" -a ! -e "$mp/frontend-engineer"
+  rm "$m/.claude/agents/backend-engineer.md"; mkdir "$mc/lock"
+  t "session-start prints nothing about the migration" not grep -qi migrat <<<"$(hookin "$mw" session-start)"
+  t "migration acts on the main checkout from a worktree" test -L "$mw/.claude/agent-memory-local" -a ! -e "$mp/backend-engineer"
+  t "migration moves backend-engineer topics into engineer" test -f "$mp/engineer/api-port.md" -a -f "$mp/engineer/archive/gone.md"
+  t "migration keeps both files on a slug collision" grep -q 'frontend says' "$mp/engineer/dup.md"
+  t "migration renames the second file of a collision" grep -q 'backend says' "$mp/engineer/dup.from-backend-engineer.md"
+  t "migration appends inbox lines and stats rows" test "$(grep -c '^- ' "$mp/engineer/inbox.md")$(grep -c . "$mp/engineer/stats.tsv")" = 22
+  t "migration writes migrated.tsv" test "$(moved backend-engineer engineer api-port.md)$(moved backend-engineer engineer dup.from-backend-engineer.md)$(moved backend-engineer engineer archive/gone.md)$(moved backend-engineer engineer inbox.md)$(moved frontend-engineer engineer dup.md)" = 11111
+  t "migration dates every migrated.tsv row" test "$(grep -c "^$TODAY$TAB" "$mc/migrated.tsv")" = "$(grep -c . "$mc/migrated.tsv")"
+  t "migration rebuilds the target index" grep -qF '(api-port.md)' "$mp/engineer/MEMORY.md"
+  t "migration does not wait for the curator lock" test -d "$mc/lock" -a ! -e "$mc/migrate.lock"
+
+  agentfile "$CLAUDE_CONFIG_DIR/agents/reviewer.md"
+  mkdir -p "$mp/automation-qa" "$mp/backend-reviewer" "$mp/frontend-reviewer/archive"
+  entry "$mp/automation-qa/flaky.md" flaky 3 "$TODAY"; entry "$mp/frontend-reviewer/nit.md" nit 3 "$TODAY"
+  echo '- hand-written note' > "$mp/backend-reviewer/MEMORY.md"; echo keep > "$mp/frontend-reviewer/notes.txt"
+  mkdir "$mc/migrate.lock"; run "$m" ensure
+  t "migration skips while another run holds its lock" test -f "$mp/automation-qa/flaky.md" -a -d "$mc/migrate.lock"
+  touch -t 202001010000 "$mc/migrate.lock"; run "$m" ensure
+  t "migration drops a lock older than 5 minutes" test -f "$mp/engineer/flaky.md" -a ! -e "$mc/migrate.lock"
+  t "migration removes a source that held only its index" test ! -e "$mp/backend-reviewer"
+  t "migration archives a source index instead of deleting it" grep -q 'hand-written note' "$mp/reviewer/archive/MEMORY.from-backend-reviewer.md"
+  t "migration logs the archived source index" test "$(moved backend-reviewer reviewer archive/MEMORY.from-backend-reviewer.md)$(moved backend-engineer engineer archive/MEMORY.from-backend-engineer.md)" = 11
+  t "migration never forces a non-empty leftover" test -f "$mp/reviewer/nit.md" -a "$(ls -A "$mp/frontend-reviewer")" = notes.txt
+  t "status names a source dir that still holds leftovers" grep -q 'migration leftovers.*:.* frontend-reviewer' <<<"$(run "$m" status)"
+  before=$(snap); run "$m" ensure; hookin "$mw" session-start >/dev/null
+  t "migration is a no-op the second time" test "$(snap)" = "$before"
+
+  t "migration leaves architect while its agent file is installed" test -f "$mp/architect/plan-style.md"
+  rm "$CLAUDE_CONFIG_DIR/agents/architect.md"; run "$m" ensure
+  t "migration leaves architect until the skill is installed" test -f "$mp/architect/plan-style.md"
+  mkdir -p "$CLAUDE_CONFIG_DIR/skills/architect"; echo '# architect' > "$CLAUDE_CONFIG_DIR/skills/architect/SKILL.md"; run "$m" ensure
+  t "migration moves architect into _skills/architect once the skill is installed" test -f "$mp/_skills/architect/plan-style.md" -a ! -e "$mp/architect"
+
+  mkdir -p "$mp/backend-engineer"; entry "$mp/backend-engineer/self.md" self 2 "$TODAY"; agentfile "$m/.claude/agents/backend-engineer.md"
+  run "$mw" ensure
+  t "migration from a worktree waits while the main checkout still installs the old agent" test -f "$mp/backend-engineer/self.md"
+  rm "$m/.claude/agents/backend-engineer.md"; mv "$mp/engineer" "$mp/engineer.real"; ln -s backend-engineer "$mp/engineer"; run "$m" ensure
+  t "migration skips a target that is a symlink to its source" test -f "$mp/backend-engineer/self.md" -a ! -e "$mp/backend-engineer/self.from-backend-engineer.md" -a "$(moved backend-engineer engineer self.md)" = 0
+  rm "$mp/engineer"; mv "$mp/engineer.real" "$mp/engineer"
+
+  : > "$mp/backend-engineer/MEMORY.md"; rm "$mp/engineer/MEMORY.md"; run "$m" ensure
+  t "migration re-indexes the target after a run that was cut short" test -f "$mp/engineer/MEMORY.md" -a -f "$mp/engineer/self.md" -a ! -e "$mp/backend-engineer"
+  t "migration numbers a second archived source index" test -f "$mp/engineer/archive/MEMORY.from-backend-engineer-2.md"
+
+  mkdir -p "$mp/automation-qa"; entry "$mp/automation-qa/unlogged.md" unlogged 2 "$TODAY"; echo '- q line' > "$mp/automation-qa/inbox.md"
+  mv "$mc/migrated.tsv" "$mc/migrated.keep"; mkdir "$mc/migrated.tsv"; run "$m" ensure 2>/dev/null
+  t "migration moves nothing it cannot log" test -f "$mp/automation-qa/unlogged.md" -a -f "$mp/automation-qa/inbox.md" -a ! -e "$mp/engineer/unlogged.md"
+  rmdir "$mc/migrated.tsv"; mv "$mc/migrated.keep" "$mc/migrated.tsv"; run "$m" ensure
+  t "migration resumes once its log is writable" test "$(moved automation-qa engineer unlogged.md)" = 1 -a -f "$mp/engineer/unlogged.md" -a ! -e "$mp/automation-qa"
+
+  mkdir -p "$mp/automation-qa" "$mp/backend-reviewer"
+  echo '- seen line' >> "$mp/engineer/inbox.md"; printf -- '- seen line\n- new line\n' > "$mp/automation-qa/inbox.md"
+  printf -- '- r1\n- r2' > "$mp/backend-reviewer/inbox.md"; : > "$mp/backend-reviewer/stats.tsv"; run "$m" ensure
+  t "migration appends only the lines the target lacks" test "$(grep -c 'seen line' "$mp/engineer/inbox.md")$(grep -c 'new line' "$mp/engineer/inbox.md")" = 11
+  t "migration appends into a missing file and drops an empty source file" test "$(grep -c '^- r' "$mp/reviewer/inbox.md")" = 2 -a ! -e "$mp/reviewer/stats.tsv" -a ! -e "$mp/backend-reviewer"
+
+  mkdir -p "$mp/automation-qa"; echo '- linked line' > "$mp/automation-qa/inbox.md"
+  mv "$mp/engineer/inbox.md" "$mp/engineer/inbox.keep"; ln -s ../automation-qa/inbox.md "$mp/engineer/inbox.md"; run "$m" ensure 2>/dev/null
+  t "migration never deletes an inbox that its target links to" test "$(cat "$mp/automation-qa/inbox.md")" = '- linked line'
+  rm "$mp/engineer/inbox.md"; mv "$mp/engineer/inbox.keep" "$mp/engineer/inbox.md"; run "$m" ensure
+  t "migration merges that inbox once the link is gone" test "$(grep -c 'linked line' "$mp/engineer/inbox.md")" = 1 -a ! -e "$mp/automation-qa"
+
+  shim="$tmp/shim"; mkdir -p "$shim" "$mp/automation-qa"; entry "$mp/automation-qa/taken.md" taken 2 "$TODAY"
+  printf '#!/bin/sh\nfor d; do :; done\necho squatter > "$d"\nexec %s "$@"\n' "$(command -v ln)" > "$shim/ln"; chmod +x "$shim/ln"
+  PATH="$shim:$PATH" run "$m" ensure 2>/dev/null
+  t "a name taken between the check and the move is never overwritten" test -f "$mp/automation-qa/taken.md" -a "$(cat "$mp/engineer/taken.md")" = squatter
+  printf '#!/bin/sh\nexit 1\n' > "$shim/ln"; PATH="$shim:$PATH" run "$m" ensure
+  t "migration falls back to mv where hard links fail" grep -q 'fact about taken' "$mp/engineer/taken.from-automation-qa.md"
+
+  mkdir -p "$mp/automation-qa"; for i in 1 2 3 4 5 6 7 8; do entry "$mp/automation-qa/race-$i.md" "race-$i" 2 "$TODAY"; done
+  for i in 1 2 3 4 5 6; do run "$mw" ensure 2>/dev/null & done; wait
+  t "racing runs move each file once" test "$(ls "$mp/engineer" | grep -c '^race-')$(grep -c "automation-qa${TAB}engineer${TAB}race-" "$mc/migrated.tsv")" = 88
+  t "racing runs release the lock" test ! -e "$mc/migrate.lock" -a ! -e "$mp/automation-qa"
+
+  mkdir -p "$mp/automation-qa"; echo '- old index' > "$mp/automation-qa/MEMORY.md"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do entry "$mp/automation-qa/slow-$i.md" "slow-$i" 2 "$TODAY"; done
+  (cd "$m" && exec "$SELF" ensure) 2>/dev/null & pid=$!
+  until ls "$mp/engineer"/.MEMORY.* >/dev/null 2>&1 || ! kill -0 "$pid" 2>/dev/null; do :; done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  t "a hook killed while indexing leaves the sources retired and no temp index" test ! -e "$mp/automation-qa" -a ! -e "$mc/migrate.lock" -a -z "$(ls -A "$mp/engineer" | grep '^\.MEMORY\.')"
+
+  for i in 1 2 3 4; do entry "$mp/_shared/fact-$i.md" "fact-$i" 2 "$TODAY"; done
+  run "$m" index "$mp/_shared"
+  t "a short index gets no hint" not grep -q 'more on disk' <<<"$(run "$m" context --skill x)"
+  AGENT_MEMORY_INDEX_CAP=2 run "$m" index "$mp/_shared" 2>/dev/null
+  t "index hint names rg when topics exceed the cap" grep -qF "… 2 more on disk: rg -l \"<term>\" $mp/_shared" <<<"$(AGENT_MEMORY_INDEX_CAP=2 run "$m" context --skill x)"
+  for i in 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do entry "$mp/_shared/fact-$i.md" "fact-$i" 2 "$TODAY"; done
+  run "$m" index "$mp/_shared"
+  t "index hint counts what the context leaves out" grep -qF "… 3 more on disk: rg -l" <<<"$(run "$m" context --skill x)"
+
+  t "report no longer lists the registry repos" not grep -qi registry <<<"$(run "$m" report)"
+  t "the curator prompt no longer names the registry" not grep -qi registry "$BIN_DIR/../agents/memory-curator.md"
+  t "usage no longer lists candidates or veto" test "$("$SELF" 2>&1 | grep -c -E 'candidates|veto')" = 0
+  t "the state dir holds only the registry and the log" test -z "$(ls -A "$state" | grep -vxE '\.registry|\.log')"
+  mkdir -p "$state/architect"; entry "$state/architect/old.md" old 1 2020-01-01
+  run "$m" lint --fix >/dev/null; run "$m" ensure; hookin "$m" session-start >/dev/null
+  t "lint --fix never touches the state dir" test -f "$state/architect/old.md" -a "$(ls -A "$state/architect")" = old.md
+  ln -s "$state/architect" "$mp/alias"
+  t "lint --fix refuses an explicit path under the state dir" not run "$m" lint --fix "$state/architect"
+  t "index refuses a path that resolves under the state dir" not run "$m" index "$mp/alias"
+  t "archive refuses a file under the state dir" not run "$m" archive "$state/architect/old.md"
+  t "a refusal is one line on stderr" test "$(run "$m" index "$state/architect" 2>&1 >/dev/null | grep -c 'state dir')" = 1
+  t "refused commands leave the state dir alone" test "$(ls -A "$state/architect")" = old.md
   echo "PASS $n/$n"
 }
 
@@ -558,14 +755,12 @@ case "${1:-}" in
   check) locate; cmd_check;;
   status) locate; cmd_status;;
   report) locate; cmd_report;;
-  candidates) cmd_candidates;;
   archive) shift; cmd_archive "${1:-}";;
-  veto) shift; cmd_veto "$@";;
   lock) locate; cmd_lock;;
   curator-done) locate; cmd_curator_done;;
   session-start) hook cmd_session_start;;
   subagent-start) hook cmd_subagent_start;;
   subagent-stop) hook cmd_subagent_stop;;
   selfcheck) cmd_selfcheck;;
-  *) echo "usage: agent-memory root|slug|ensure [agent ...]|context --agent <n>|--skill <n>|index <dir>|lint [--fix] [dir ...]|check|status|report|candidates|archive <file>|veto <agent> <slug>|lock|curator-done|session-start|subagent-start|subagent-stop|selfcheck"; exit 2;;
+  *) echo "usage: agent-memory root|slug|ensure [agent ...]|context --agent <n>|--skill <n>|index <dir>|lint [--fix] [dir ...]|check|status|report|archive <file>|lock|curator-done|session-start|subagent-start|subagent-stop|selfcheck"; exit 2;;
 esac

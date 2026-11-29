@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # memory installer — puts `agent-memory` on PATH, links the memory-curator agent and the
 # /evolve skill, wires the SessionStart / SubagentStart / SubagentStop hooks into
-# settings.json, and gitignores the project tier globally. Idempotent; backs up settings
-# before editing.
+# settings.json, creates the state dir (repo registry, hook log) and gitignores the project
+# tier globally. Idempotent; backs up settings before editing. Whatever an older install
+# left in the state dir is never read and never deleted.
 #
 # Flags:
 #   --uninstall   remove the links and the three hook entries; keeps every memory file
@@ -11,7 +12,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="$CLAUDE_DIR/settings.json"
-GLOBAL="$CLAUDE_DIR/agent-memory"
+STATE="$CLAUDE_DIR/agent-memory"
 EXCLUDE_LINE=".claude/agent-memory-local/"
 ts() { date +%Y%m%d-%H%M%S; }
 
@@ -47,7 +48,8 @@ uninstall() {
   cat <<KEPT
 
 Done. Kept on purpose (delete them yourself if you want the memories gone):
-  $GLOBAL/                       the GLOBAL tier, registry, vetoes, proposals
+  $STATE/    the repo registry and the hook log; an older install may also hold
+             per-agent dirs and curator files there, which nothing reads and nothing deletes
   <repo>/.claude/agent-memory-local/    the PROJECT tier in every repo
   $EXCLUDE_LINE line in your global git excludes file
 KEPT
@@ -97,11 +99,9 @@ for ev in SessionStart SubagentStart SubagentStop; do
   echo "  added $ev hook"
 done
 
-mkdir -p "$GLOBAL/_skills"
-for f in .registry .vetoed promotions.log proposals.md; do
-  [ -f "$GLOBAL/$f" ] || : > "$GLOBAL/$f"
-done
-echo "  global tier ready at $GLOBAL"
+mkdir -p "$STATE"
+[ -f "$STATE/.registry" ] || : > "$STATE/.registry"
+echo "  repo registry ready at $STATE/.registry"
 
 excl="$(git config --global --path core.excludesFile 2>/dev/null || true)"
 if [ -z "$excl" ]; then

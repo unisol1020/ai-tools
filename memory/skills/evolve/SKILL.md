@@ -3,7 +3,7 @@ name: evolve
 description: >-
   Run the agent-memory curator now instead of waiting for the automatic SessionStart
   trigger. Use when the user says "/evolve", "consolidate agent memory", "evolve the
-  agents", "promote lessons", or when the hook printed EVOLVE DUE and nothing was spawned.
+  agents", or when the hook printed EVOLVE DUE and nothing was spawned.
   Shows agent-memory status, spawns the memory-curator subagent in the background for the
   current repo (--all: every repo in the registry), relays its report, and reminds the user
   that deleting a memory file is the veto. Runs in the MAIN thread; the curator does the work.
@@ -31,11 +31,10 @@ The SessionStart hook spawns the curator on its own when a threshold is crossed.
 4. **Relay.** When a curator finishes, pass its report through unchanged: the counts line, the `Leftover:` line and every path under `Changed:`. Do not summarise the paths away; the user needs them to veto.
 
 5. **Close.** After the report, one reminder:
-   - Deleting a file listed under `Changed:` is the veto. For a GLOBAL entry use `agent-memory veto <agent> <slug>` so it is never re-promoted.
-   - Suggestions for CLAUDE.md, agent prompts or skills were appended to `~/.claude/agent-memory/proposals.md`; nothing was applied.
+   - Deleting a file listed under `Changed:` is the veto.
    - If `Leftover:` is not `none`, the curator hit its per-run bound; run `/evolve` again to finish.
 
 ## Not this skill
 
 - `agent-memory lint --fix` is the zero-token cleanup (indexes, oversized files, decay); use it when no judgement is needed.
-- The curator never edits agents, skills, CLAUDE.md or code; if the user wants a proposal applied, that is a normal edit in the main thread.
+- The curator never edits agents, skills, CLAUDE.md or code; turning a lesson into a rule is a normal edit in the main thread.
