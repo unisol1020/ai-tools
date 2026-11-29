@@ -16,8 +16,8 @@
     ],
     "defaultMode": "bypassPermissions"
   },
-  "effortLevel": "xhigh",
-  "ultracode": true,
+  "effortLevel": "high",
+  "ultracode": false,
   "tui": "fullscreen",
   "theme": "dark",
   "voice": {

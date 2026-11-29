@@ -5,9 +5,10 @@ My Claude Code preferences as a preset you can merge into your own `~/.claude/se
 ```bash
 ./install.sh            # adds anything you don't already have; never clobbers your values
 ./install.sh --force    # let the preset win on conflicts
+./install.sh --force-keys ultracode,effortLevel   # let the preset win for these top-level keys only
 ```
 
-It backs up `settings.json` first, merges key by key, and prints exactly what it changed. Keys you already set are kept and reported, so running it is safe on a configured machine.
+It backs up `settings.json` first, merges key by key, and prints exactly what it changed. Keys you already set are kept and reported, so running it is safe on a configured machine. That also means a changed preset value never reaches a machine that already has the key: name it in `--force-keys` to take the new value. An unknown flag, or a `--force-keys` name the preset does not set, is refused.
 
 ## What's in it
 
@@ -15,8 +16,8 @@ It backs up `settings.json` first, merges key by key, and prints exactly what it
 |---------|-------|-----|
 | `permissions.defaultMode` | `bypassPermissions` | No approval prompt per tool call. **Read the warning below.** |
 | `permissions.allow` | codegraph MCP tools | Pre-approved read-only code queries. |
-| `ultracode` | `true` | Claude reaches for multi-agent workflows by default on substantial tasks. |
-| `effortLevel` | `xhigh` | Default reasoning effort. |
+| `ultracode` | `false` | Workflows run when a plan is approved (the `build-plan` script) or when you ask for one. |
+| `effortLevel` | `high` | Session default; each agent sets its own level. |
 | `tui` | `fullscreen` | Full-screen terminal UI. |
 | `theme` | `dark` | |
 | `autoCompactEnabled` | `true` | Compact automatically instead of stopping at the context limit. |
