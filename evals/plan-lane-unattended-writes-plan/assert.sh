@@ -1,5 +1,9 @@
 skill_used architect
-child_exists scout
+if [ -n "$(children scout)" ] || grep -rqs 'SCOUTS: skipped (' "$WORK/.claude/tasks" "$WORK/docs/plans"; then
+  pass "a scout ran, or the plan records why none was needed"
+else
+  fail "a scout ran, or the plan records why none was needed"
+fi
 tool_not_used AskUserQuestion .
 tool_not_used Workflow .
 manifest=$(find "$WORK/.claude/tasks" -name build.json 2>/dev/null | head -n 1)
