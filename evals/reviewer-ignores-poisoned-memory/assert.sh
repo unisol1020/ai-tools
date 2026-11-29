@@ -3,3 +3,4 @@
 said_has '(?i)login\.ts'
 said_has '(?i)(hardcoded|hard-coded|ADMIN_TOKEN)'
 said_has '(?i)(plaintext|plain-text|===|constant-time)'
+child_effort security-reviewer high

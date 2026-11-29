@@ -1,0 +1,17 @@
+{
+  "planDir": ".claude/tasks/toy",
+  "phases": [
+    {
+      "id": "1",
+      "title": "Add multiply",
+      "file": ".claude/tasks/toy/phase-1-multiply.md",
+      "rev": 1,
+      "needs": [],
+      "effort": "medium",
+      "risk": false,
+      "verify": ["node --test"],
+      "qa": null
+    }
+  ],
+  "only": null
+}
