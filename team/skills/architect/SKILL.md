@@ -17,7 +17,7 @@ You plan in the main thread, so you can ask the owner directly. While planning y
 
 ## 1. Gather the cheap half
 
-You have enough context when you can state the target solution in one paragraph and name what each open decision hinges on. Search first, read ranges, batch independent calls.
+You have enough context when you can state the target solution in one paragraph and name what each open decision hinges on.
 
 - **Governing files.** `CLAUDE.md` at the root and in every app or package the task touches, plus `AGENTS.md` and `CONTRIBUTING*`. They bind the plan; their paths and the rules that bind this change go into it.
 - **Code.** `codegraph explore` when `.codegraph/` exists, then `rg`. Read last, and only the ranges a search pointed at.
@@ -38,17 +38,23 @@ A bundle is completed input: verify and extend, never redo. Open a cited line on
 
 ## 3. Target and questions
 
-State the target solution in one paragraph. List the open decisions: flows and actors, priority, what done looks like, design intent, edge cases (empty and first-run states, races, partial failure, permissions, time zones, money precision, pagination), non-goals, migration and rollout, performance.
+State the target solution in one paragraph and list the open decisions, edge cases included (empty states, races, partial failure, permissions, time zones, money precision, pagination).
 
-Keep a question only when its answer changes what gets built AND the repo, the ticket and memory cannot answer it. Decide every other one and record it under **Assumptions** with what it would change if the owner disagrees. A material ambiguity is never resolved silently: it is either asked or listed.
+**Ask** what is the owner's to decide:
+- a project decision the task does not settle: what it does for its users, scope, priority, what done means;
+- an architecture decision with a real trade-off, or one that is hard to undo: data model, a contract between apps, where logic lives, a new dependency or pattern, migration and rollout;
+- a task that is unclear or reads two ways;
+- a finding that conflicts with the task, sources that disagree, or code that does not work the way the task assumes.
 
-A user-facing phase with no saved QA target in `.claude/qa.local.json` is a question that survives. Settle it now with the `qa-run` skill in `resolve only` mode, never mid-build.
+**Do not ask** what the repo, the ticket or memory answers, what the repo's conventions decide (naming, placement, style), or about process ("shall I continue", "do you want tests"). Decide those and record each under **Assumptions** with what it would change. A real decision is never settled silently.
+
+A user-facing phase with no saved QA target in `.claude/qa.local.json` is a real question too. Settle it now with the `qa-run` skill in `resolve only` mode, never mid-build.
 
 ## 4. Ask, only if a question survived
 
 No surviving question: go straight to step 5.
 
-In T3 Code: optionally draw the Way-Finding card (same skeleton and rules as the brief in step 8), then `AskUserQuestion`. One round is one call with at most 4 questions, upstream decisions first. Each question lists its recommendation first as `<label> (Recommended)`, and every option's description says what picking it changes. Question texts are unique within a round. T3 keeps only the header, question, labels, descriptions and `multiSelect`. A typed answer is discussion: take it into the next round. Aim for one round; a second only when an answer opened a branch.
+In T3 Code: optionally draw the Way-Finding card (same skeleton and rules as the brief in step 8), then `AskUserQuestion`. One round is one call with at most 4 questions, upstream decisions first. Each question lists its recommendation first as `<label> (Recommended)`, and every option's description says what picking it changes. Question texts are unique within a round. T3 drops `preview`. A typed answer is discussion: take it into the next round. Ask every real decision and never pad a round; a second round only when an answer opened a branch.
 
 Outside T3 Code: the `grill-with-ui` skill; `grill-me` when no browser is reachable; a plain `AskUserQuestion` poll only when neither is installed.
 
@@ -64,8 +70,8 @@ The agreed solution is the brief: design that, not a variant you prefer. Reopen 
 
 1. Map the change with real files: apps and packages, data flow end to end, contracts across boundaries and who owns each, auth gates, external systems, any documented invariant it goes near.
 2. Enumerate the edge cases for this change. The list drives the tests.
-3. Weigh 2 or 3 approaches on complexity, performance (round-trips, N+1, indexes, payload), how the code reads, migration risk and deployment, unless the questions already settled the shape. Reject anything that breaks a documented rule and name the rule.
-4. Recommend one and say why.
+3. Weigh 2 or 3 approaches on complexity, performance, how the code reads, migration risk and deployment, unless the questions already settled the shape. Reject anything that breaks a documented rule and name the rule.
+4. Recommend one and say why. A real trade-off the owner has not decided goes back to step 4.
 
 ## 7. Write the plan
 
@@ -103,8 +109,6 @@ Start the page with `cp "${CLAUDE_SKILL_DIR}/assets/page.html" "<plan dir>/plan-
 - `Change something`: ask what, amend the plan and the brief, ask again.
 - `Hold`: stop. The plan files stay.
 
-This card is the only approval. Do not ask separately whether the solution is agreed.
-
 ## 9. Build
 
 ```
@@ -112,8 +116,6 @@ Workflow({ scriptPath: "${CLAUDE_SKILL_DIR}/workflows/build-plan.js", args: <the
 ```
 
 For the phase-1 choice write `"only": ["1"]` into `build.json` first. Pass the file's object itself, not a string. The owner's choice on the approval card is their explicit opt-in for this plan's build and its relaunches, nothing else. If the Workflow tool is absent or refuses, tell the owner to type `/build-plan <plan dir>`. Do not edit the working tree while it runs.
-
-The script builds each phase with `engineer`, then runs the checks, `reviewer` and (on a risk phase) `security-reviewer` together, allows one repair, then runs `manual-qa` where `qa` is set.
 
 ## 10. Evidence
 
