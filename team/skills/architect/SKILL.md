@@ -54,9 +54,9 @@ A user-facing phase with no saved QA target in `.claude/qa.local.json` is a real
 
 No surviving question: go straight to step 5.
 
-In T3 Code: optionally draw the Way-Finding card (same skeleton and rules as the brief in step 8), then `AskUserQuestion`. One round is one call with at most 4 questions, upstream decisions first. Each question lists its recommendation first as `<label> (Recommended)`, and every option's description says what picking it changes. Question texts are unique within a round. T3 drops `preview`. A typed answer is discussion: take it into the next round. Ask every real decision and never pad a round; a second round only when an answer opened a branch.
+In T3 Code or Orca's chat (`ORCA_STRUCTURED_SESSION=1`): optionally draw the Way-Finding card (page rules as in step 8), then `AskUserQuestion`. One round is one call with at most 4 questions, upstream decisions first. Each question lists its recommendation first as `<label> (Recommended)`, and every option's description says what picking it changes. Question texts are unique within a round. T3 drops `preview`. A typed answer is discussion: take it into the next round. Ask every real decision and never pad a round; a second round only when an answer opened a branch.
 
-Outside T3 Code: the `grill-with-ui` skill; `grill-me` when no browser is reachable; a plain `AskUserQuestion` poll only when neither is installed.
+Elsewhere: the `grill-with-ui` skill; `grill-me` when no browser is reachable; a plain `AskUserQuestion` poll only when neither is installed.
 
 On every path there is no closing "Agreed" question: the approval card in step 8 is the only confirmation.
 
@@ -119,7 +119,7 @@ For the phase-1 choice write `"only": ["1"]` into `build.json` first. Pass the f
 
 ## 10. Evidence
 
-When the run returns, write `<plan dir>/evidence.md` from the returned object and, in T3 Code or Orca's chat, draw the evidence page (same skeleton, `evidence.html`). `attention` entries and open findings go first. Introduce no decision here.
+When the run returns, write `<plan dir>/evidence.md` from the returned object and, in T3 Code or Orca's chat, draw the evidence page (same skeleton, `evidence.html`). `attention` entries and open findings go first.
 
 ## 11. Re-plan
 
