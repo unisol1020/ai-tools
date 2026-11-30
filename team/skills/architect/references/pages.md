@@ -38,7 +38,6 @@ Drawn after the build returns. It reports; it decides nothing.
 - `prefers-color-scheme` only sets the `--pb-*` fallbacks; in the live T3 chat it reads light even in dark mode.
 - Ticket, thread or file text goes in only as element text, with `<`, `&` and `"` escaped; never inside `<script>`, `<style>`, an attribute or `pre.mermaid`. Mermaid labels are your own words. A link's `href` takes only an `https://` URL you read from a tool; otherwise show the URL as `<code>`.
 - Readable at phone width, correct in light and dark, tables in `.scroll` rather than squashed.
-- Keep a page small because it is read, not because it is copied.
 
 Classes: `.t` is the title, shown only when the page is opened on its own; `.cap` is a caption or muted note; `.scroll` wraps every table; `.chip.you` marks a decision the owner overruled; `.grid` plus `.box` / `.box.rec` lay out candidate shapes; `.wf` / `.b` draw wireframes; `pre.mermaid` holds diagram source.
 
@@ -46,4 +45,6 @@ Classes: `.t` is the title, shown only when the page is opened on its own; `.cap
 
 In T3 Code: `html_preview({ path })` at width 728 dark and 390 light. Pass means no console message, the diagram in theme colours and nothing clipped; fix and preview again. A tall screenshot can show blank bands (a capture artifact): preview that section alone before changing anything. Then draw with `html_render({ path, title, height })`, where `height` is `min(contentHeight, 2000)`, or 1200 when the preview failed twice. Say nothing about the page in the reply.
 
-Outside T3 Code: when the harness's own instructions name a way to draw HTML in the chat (Orca's chat does), use that. Otherwise publish with the Artifact tool when it is in your tool list. An Artifact renders Mermaid natively and enforces its own policy, so drop the skeleton's CSP `<meta>` and its two `<script>` tags at the end of `body` there. Otherwise give the file path. A failed publish is not a failed run: fall back to the path.
+In Orca's chat (`$ORCA_CHAT_SCRATCH_DIR` is set): copy the page there under a bare name, then put `::orca-visual{file="<name>.html" title="<title>"}` on its own top-level line of the reply; its limits are in the `orca-chat-visuals` skill.
+
+Elsewhere: publish with the Artifact tool when it is in your tool list. An Artifact renders Mermaid natively and enforces its own policy, so drop the skeleton's CSP `<meta>` and its two `<script>` tags at the end of `body` there. Otherwise give the file path. A failed publish is not a failed run: fall back to the path.

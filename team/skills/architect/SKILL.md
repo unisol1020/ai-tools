@@ -119,7 +119,7 @@ For the phase-1 choice write `"only": ["1"]` into `build.json` first. Pass the f
 
 ## 10. Evidence
 
-When the run returns, write `<plan dir>/evidence.md` from the returned object and, in T3 Code, draw the evidence page (same skeleton, `evidence.html`). `attention` entries and open findings go first. Introduce no decision here.
+When the run returns, write `<plan dir>/evidence.md` from the returned object and, in T3 Code or Orca's chat, draw the evidence page (same skeleton, `evidence.html`). `attention` entries and open findings go first. Introduce no decision here.
 
 ## 11. Re-plan
 
@@ -131,6 +131,6 @@ The rest of the plan after a phase-1 run: `"only": null` plus `resumeFromRunId` 
 
 ## Effort and memory
 
-This skill sets `xhigh` for the turn it is invoked in. After the owner types a message mid-plan, invoke this skill again before you continue the design.
+This skill sets `xhigh` for its turn. After the owner types a message mid-plan, invoke this skill again before you continue the design.
 
 Before the final reply, merge any inbox line for `_skills/architect` as the memory protocol says.
