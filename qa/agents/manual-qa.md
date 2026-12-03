@@ -39,7 +39,7 @@ A native run has no URL: skip this section (return if native falls back to web).
 
 The mode and platform detail lives in reference files under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/qa-run/references/` (print that path with `echo`, then Read the file). Read one when you pick its mode or platform:
 
-- `web-driver.md`: the user wants a visible browser, or the Playwright MCP tools are missing this run.
+- `web-driver.md`: a visible browser, no Playwright MCP, or the host (T3 Code or Orca).
 - `api-mode.md`: API mode.
 - `design-mode.md`: DESIGN mode.
 - `native.md`: the native platform.
@@ -124,7 +124,7 @@ Asked for structured output, fill the QA fields: `mode` (`functional` | `design`
 - **Observe, don't assume.** PASS ⇒ you saw it.
 - **No actions, no PASS.** Zero UI actions on a web or native check, or zero HTTP calls in API mode, can never be `PASS`: report the check as unverified, `PARTIAL` at best.
 - **Quote errors verbatim.** Paste console/network errors exactly.
-- **Always a real browser for UI, always real requests for API.** Web UI verification runs through the Playwright MCP (or Orca / a direct Playwright script when the MCP isn't in your tool list), native UI through the T3 device tools (the fallback ladder outside T3); reading code or reasoning about markup is never a substitute for driving the UI. In API mode the vehicle is real HTTP calls against the running API — reading the handler is never a substitute for sending the request. A lone `curl` of an endpoint is not UI verification, and a UI click-through is not API verification: cover each surface with its own vehicle.
+- **Always a real browser for UI, always real requests for API.** Web UI verification runs through the Playwright MCP (else Orca's browser in Orca, a Playwright script elsewhere), native UI through the T3 device tools in T3, the Orca emulator in Orca, else `native.md`'s ladder; reading code or reasoning about markup is never a substitute for driving the UI. In API mode the vehicle is real HTTP calls against the running API — reading the handler is never a substitute for sending the request. A lone `curl` of an endpoint is not UI verification, and a UI click-through is not API verification: cover each surface with its own vehicle.
 - **Verify the blast radius, not just the ticket.** Exercise what the change could have broken — other consumers of the changed code, the sibling tabs and parent screens, the unchanged branch of a touched condition, and every surface that renders the same value.
 - **Don't disrupt the user.** Headless by default; close tabs/browsers you opened, `device_close` the device you opened, stop any Metro/servers you started, and leave the dev server as you found it.
 - **Never invent or guess credentials.** No creds + auth wall ⇒ `BLOCKED_AT_LOGIN`, not a pass.

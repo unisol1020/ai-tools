@@ -10,7 +10,7 @@
 Try in order; fall through to the next only if the tool isn't available to you:
 
 1. **Playwright MCP** (default): `browser_navigate {url}` → set the viewport to the design frame's width (`browser_resize`) for a fair comparison → `browser_take_screenshot { fullPage }`. Headless Chromium, so not real-Safari pixels; fine for layout/spacing/Figma-frame comparison.
-2. **Orca browser CLI:** `orca tab create --url <url>` → `orca wait` → `orca screenshot --format png` (commands in `web-driver.md`). Use `orca set device --name "…"` to match a mobile design frame.
+2. **Orca browser CLI, in Orca only** (host check in `web-driver.md`; elsewhere a Playwright engine script, same file): `orca tab create --url <url>` → `orca wait` → `orca screenshot --format png` (commands in `web-driver.md`). Use `orca set device --name "…"` to match a mobile design frame.
 3. **Claude Desktop internal browser:** if you're running inside Claude Desktop and a built-in browser/navigate+screenshot tool is exposed to you, use it.
 4. **Chrome connection (Claude for Chrome):** if a Chrome-extension browser tool that can open a tab and screenshot is available to you, use it.
 5. **None available** → report to the user: *"To verify design I need a way to capture the running UI: the **Playwright MCP** (preferred), the **Orca** browser CLI, or a **Claude Desktop** / **Chrome-connected** browser. If I just registered Playwright in Step 0, restart the session so its tools surface, then re-run. None is available right now, so I can't compare to the design."* Don't fake a result.

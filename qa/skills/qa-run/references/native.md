@@ -1,12 +1,15 @@
 # NATIVE platform: driving an iOS Simulator or Android Emulator (either mode)
 
-Runs the same FUNCTIONAL charter / DESIGN comparison, but against a device instead of a browser. iOS is the default; Android needs T3 Code.
+Runs the same FUNCTIONAL charter / DESIGN comparison, but against a device instead of a browser. iOS is the default; Android needs T3 Code or Orca.
 
 ## Probe: which driver this session has
 
+The host decides, and it is detected as in `web-driver.md` ("Which app is running you"), never from the worktree path:
+
 - **In T3 Code** (`mcp__t3-code__device_*` in your tool list, usually deferred) → the **T3 device tools**, for iOS and Android alike. Nothing else to probe.
-- **Outside T3 Code, Android** → unavailable (outside T3 is iOS only): say so and test the web build.
-- **Outside T3 Code, iOS** → the fallback ladder below (prefer **Orca emulator**, else **Xcode MCP**). Probe in order:
+- **In Orca** (no T3 tools, `$ORCA_AGENT_SESSION_ID` set) → the **Orca emulator** (rung 2), for iOS and Android alike; the device shows in Orca's emulator pane. If it fails, iOS walks down rungs 3–5; Android has no other rung, so report it and test the web build.
+- **Neither, Android** → unavailable: say so and test the web build.
+- **Neither, iOS** → the fallback ladder below (prefer **Orca emulator**, else **Xcode MCP**). Probe in order:
   - **Orca:** `command -v orca` and `orca emulator --help` succeeds (or `orca emulator list --json` / `devices --json` returns devices).
   - **Xcode MCP:** `mcp__xcode__*` in your tool list, or `claude mcp get xcode` succeeds.
   - **No usable rung (2–5)** → register the Xcode MCP for future runs (`claude mcp add -s user --transport stdio xcode -- xcrun mcpbridge`) if missing, then test the WEB build this run and say in the report that native needs T3 Code, Orca (`orca` CLI with emulator control) or the Xcode MCP (surfaces after restart) plus one-time Xcode setup (see Prerequisites).
@@ -19,9 +22,9 @@ Try them in order and **say in the report which rung you used and, outside T3, w
 
 1. **T3 Code device tools (primary, whenever `mcp__t3-code__device_*` exist):** iOS Simulators and Android Emulators on every device host (local, or an SSH device host such as a remote Mac), shown live in the user's Device panel. In T3 this is the only UI driver: if it fails, report it and stop the native part (see the T3 path); never walk down to rungs 2–5.
 
-**Fallback, only outside T3 Code (no `mcp__t3-code__device_*` tools), iOS only, macOS:**
+**Fallback, only outside T3 Code (no `mcp__t3-code__device_*` tools), macOS; iOS only except rung 2 in Orca:**
 
-2. **Orca emulator:** `command -v orca` and `orca emulator --help` works. Device-level control: list/attach/tap/type/gesture/button/ax. Still use `xcrun simctl` (and the Xcode MCP) for **build / install / launch**: Orca's `launch`/`install` are Android-oriented; on iOS prefer `xcrun simctl launch <UDID> <bundle-id>` / `install` / `openurl`.
+2. **Orca emulator:** `command -v orca` and `orca emulator --help` works. Device-level control: list/attach/tap/type/gesture/button/ax. On iOS still use `xcrun simctl` (and the Xcode MCP) for **build / install / launch** (`xcrun simctl launch <UDID> <bundle-id>` / `install` / `openurl`). On Android (Orca only) Orca does it all: `orca emulator install <apk> --json`, `orca emulator launch <package> --json`, `orca emulator logcat --json`.
 3. **Xcode DeviceInteraction session (Xcode 26+):** when Orca is missing or `orca emulator` errors. Apple's own bridge boots the device, builds, installs, runs, and synthesizes input, handing back a UI hierarchy with every action. Needs the Xcode MCP connected.
 4. **`orca computer` (OS level):** when the Xcode bridge is unavailable or its tool ids don't resolve. The Simulator is just a macOS window, so computer-use can drive it: `get-app-state` returns an accessibility snapshot with element indices and you click those indices; no coordinate arithmetic.
 5. **simctl + System Events (last resort):** screenshot, map device points to screen coordinates by hand, click via AppleScript. Brittle: breaks when the window moves, and needs Accessibility permission.
@@ -68,14 +71,14 @@ T3 Code hands every agent its own device rules at start ("T3 Code devices"): loa
 
 Coords are **normalized 0..1**. Prefer AX frames over guessing.
 
-- **See**: `orca emulator ax --json` (retry on `ax_unavailable`; AX can warm up after launch). Also `xcrun simctl io booted screenshot <scratchpad>/sim.png` → Read the image after every meaningful action; never chain blind taps.
+- **See**: `orca emulator ax --json` (retry on `ax_unavailable`; AX can warm up after launch). Also `xcrun simctl io booted screenshot <scratchpad>/sim.png` (Android: `adb exec-out screencap -p > <scratchpad>/emu.png`) → Read the image after every meaningful action; never chain blind taps.
 - **Tap**: `orca emulator tap <x> <y> --json` (center of the AX `frame`: `x + width/2`, `y + height/2`).
 - **Type**: focus the field (tap it), then `orca emulator type "text" --json` (US ASCII only).
 - **Home / hardware**: `orca emulator button home --json` (also `side_button`, etc.).
 - **Swipe / gesture**: `orca emulator gesture '[{"type":"begin","x":0.9,"y":0.4},{"type":"move","x":0.5,"y":0.4},{"type":"end","x":0.05,"y":0.4}]' --json`; each point needs `type` of `begin` | `move` | `end`.
 - **Navigate**: prefer in-app controls + deep links; use home/gestures when the flow needs them.
-- **Logs**: `xcrun simctl spawn booted log stream --predicate 'processImagePath CONTAINS "<AppName>"' --timeout 5s`.
-- **DESIGN mode**: the simctl (or Orca stream) screenshot IS the capture; compare at the ≥90% / 1:1 bar.
+- **Logs**: `xcrun simctl spawn booted log stream --predicate 'processImagePath CONTAINS "<AppName>"' --timeout 5s` (Android: `orca emulator logcat --json`).
+- **DESIGN mode**: the simctl / adb (or Orca stream) screenshot IS the capture; compare at the ≥90% / 1:1 bar.
 
 ## See the screen → act → verify: **Xcode DeviceInteraction path** (rung 3)
 
