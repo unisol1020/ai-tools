@@ -12,7 +12,7 @@ One agent, **two modes × two platforms**, both picked from how you ask:
 …and both modes run on either platform:
 
 - **Web** (default) — a real browser via the **Playwright MCP** (required); the **Orca** browser CLI or Claude Desktop as fallback capture.
-- **Native** — in **T3 Code**, its **device tools** (`device_list` / `device_open` / `device_screenshot`) drive an iOS Simulator (the latest iPhone by default) or an Android Emulator on any device host, local or a remote Mac over SSH, and you watch it live in the Device panel. Outside T3 Code it is iOS only, on macOS: the **Orca emulator CLI** (`orca emulator` tap/type/gesture/ax) when Orca is installed, otherwise the **Xcode MCP** (`xcrun mcpbridge`) + `simctl` screenshots + coordinate-mapped taps — and with neither it registers Xcode for next time and tests the web build this run. Say *"test the native app"* / *"on iOS"* / *"on Android"* / *"in the simulator"*; if you don't say it, the platform is inferred from where the change lives and what's running.
+- **Native** — in **T3 Code**, its **device tools** (`device_list` / `device_open` / `device_screenshot`) drive an iOS Simulator (the latest iPhone by default) or an Android Emulator on any device host, local or a remote Mac over SSH, and you watch it live in the Device panel. In **Orca**, the **Orca emulator** (`orca emulator` tap/type/gesture/ax, plus install/launch/logcat for Android) drives iOS or Android, shown in Orca's emulator pane. Elsewhere it is iOS only, on macOS: the Orca emulator when Orca is installed, otherwise the **Xcode MCP** (`xcrun mcpbridge`) + `simctl` screenshots + coordinate-mapped taps — and with neither it registers Xcode for next time and tests the web build this run. Say *"test the native app"* / *"on iOS"* / *"on Android"* / *"in the simulator"*; if you don't say it, the platform is inferred from where the change lives and what's running.
 
 The first time you QA a project, it asks once for the app's URL, optional login, and an optional read-only DB — then remembers your answers per project (including "no, don't ask again") and stops nagging. A native run skips the URL question entirely — the device is the target.
 
@@ -32,7 +32,7 @@ flowchart TD
     P -->|native iOS / Android| N["NATIVE target:<br/>T3 Code device tools,<br/>outside T3: Orca emulator →<br/>Xcode MCP → orca computer →<br/>simctl taps"]
     W --> F{mode from the ask}
     N --> F
-    N -.->|outside T3, Android or no usable iOS rung:<br/>test web this run| W
+    N -.->|outside T3 and Orca, Android, or no usable iOS rung:<br/>test web this run| W
     F -->|does it work| G[FUNCTIONAL:<br/>success + error paths,<br/>edge cases real users hit]
     F -->|does it look right| H[DESIGN:<br/>screenshot UI vs Figma<br/>at ≥90% bar]
     G --> V[report PASS / FAIL / PARTIAL<br/>+ evidence]
@@ -81,7 +81,7 @@ You don't run anything. Paste this file (or its URL) into **Claude Code** and sa
 >    > 2. Tell me what to check, in plain words:
 >    >    - *Does it work?* → "check if login works", "verify checkout", "does the Save button actually save?"
 >    >    - *Does it look right?* → "does /pricing match this Figma <link>", "is the header pixel-perfect vs this screenshot?"
->    >    - *On the native app?* → "test the native app", "check it in the simulator", "check it on Android", "does the iOS profile screen match Figma?" (in T3 Code its device tools drive iOS or Android; outside T3, macOS + iOS only, Orca `emulator` control when available, else Xcode MCP — one-time for Xcode fallback: enable Xcode ▸ Settings ▸ Intelligence ▸ "Allow external agents to use Xcode tools" and give your terminal Accessibility permission)
+>    >    - *On the native app?* → "test the native app", "check it in the simulator", "check it on Android", "does the iOS profile screen match Figma?" (in T3 Code its device tools drive iOS or Android; in Orca the Orca emulator drives iOS or Android; elsewhere macOS + iOS only, Orca `emulator` control when available, else Xcode MCP — one-time for Xcode fallback: enable Xcode ▸ Settings ▸ Intelligence ▸ "Allow external agents to use Xcode tools" and give your terminal Accessibility permission)
 >    > 3. **First time in a project** I'll ask you once (and remember per project): which app + its **URL** (localhost by default; a non-localhost URL is used only at your own risk), whether to use a **login** (or "no, never ask"), and how to verify the **DB** — via a connected MCP (e.g. Supabase), or `psql` with a read-only **DB URL** you provide (local/dev — prod only at your own risk).
 >    > 4. I then drive a **real browser** (or the device) and report **PASS / FAIL** with exactly what I saw. For *works* checks I follow the flow, click, and watch for errors. For *looks-right* checks I screenshot the page and compare it to your Figma/screenshot at a **90%+ / 1:1** bar and list every difference.
 >    > 5. For a design check, **give me a Figma link or a screenshot** of the target — if you don't, I'll ask for one.
@@ -105,7 +105,7 @@ Then restart Claude Code.
 - [Claude Code](https://claude.com/claude-code), Node.js (for `npx`), git.
 - **Browser:** the Playwright MCP is required and runs in any terminal. If its tools aren't loaded in a session, the agent falls back to the **Orca** browser CLI (`orca tab create`, `orca snapshot`, `orca click`, `orca screenshot`) — still a real browser.
 - First Playwright run downloads Chromium once (~100MB), so the first `browser_navigate` is slow.
-- **Native QA (optional):** in **T3 Code**, nothing to install — its device tools drive iOS Simulators and Android Emulators on any device host (the first run builds an XCTest runner, a couple of minutes). Outside T3, iOS only: macOS + a booted Simulator. Prefers the **Orca** CLI (`orca emulator`) when installed; otherwise Xcode 26+ (`xcrun mcpbridge`), the Xcode MCP registered, "Allow external agents to use Xcode tools" enabled, and Accessibility permission for your terminal (System Events taps). Without any of it, web QA works exactly as before.
+- **Native QA (optional):** in **T3 Code**, nothing to install — its device tools drive iOS Simulators and Android Emulators on any device host (the first run builds an XCTest runner, a couple of minutes). In Orca, the Orca emulator drives iOS and Android. Elsewhere iOS only: macOS + a booted Simulator. Prefers the **Orca** CLI (`orca emulator`) when installed; otherwise Xcode 26+ (`xcrun mcpbridge`), the Xcode MCP registered, "Allow external agents to use Xcode tools" enabled, and Accessibility permission for your terminal (System Events taps). Without any of it, web QA works exactly as before.
 
 ## Use it (in any project)
 
@@ -155,7 +155,7 @@ The agent's own prompt carries only the role, the charter and the rules. The com
 | **T3 Code device tools** (primary for native) | **native iOS + Android QA** in T3 Code — `device_list` / `device_open` / `device_screenshot` / `device_close`, plus the `agent-device` command `device_open` returns for every app launch/relaunch, deep link, tap, text entry, alert, setting, screenshot and recording (`open <id>`, `snapshot -i`, `press @eN`, `fill @eN`, `screenshot`, `record`). Local or SSH device hosts; you watch it live in the Device panel. |
 | **Orca** emulator CLI (native fallback outside T3) | **native iOS QA** outside T3 Code when Orca is installed — `orca emulator devices\|attach\|tap\|type\|gesture\|button\|ax` (normalized 0..1 coords); use `xcrun simctl` alongside for install/launch/screenshot. |
 | **Xcode MCP** (`xcrun mcpbridge`) + `simctl` | **native iOS QA fallback outside T3** — build/launch on the booted Simulator, `simctl io screenshot`, coordinate-mapped taps/keystrokes via System Events, `simctl spawn log stream`. macOS + Xcode 26+. |
-| **Maestro** | scripted native flow tests (iOS / Android) — not part of this toolset; use it directly. Ad-hoc Android QA runs through the T3 Code device tools. |
+| **Maestro** | scripted native flow tests (iOS / Android) — not part of this toolset; use it directly. Ad-hoc Android QA runs through the T3 Code device tools or the Orca emulator in Orca. |
 
 For design mode on web, `manual-qa` captures the running UI with the first available of: Playwright MCP screenshot → Orca browser CLI → Claude Desktop browser → Chrome-connected browser → else it tells you to enable one. On native, a device screenshot (`agent-device screenshot` / `device_screenshot` in T3 Code; `simctl` or Orca outside it) *is* the capture, compared to the Figma frame at the same ≥90% / 1:1 bar.
 
@@ -163,7 +163,7 @@ For design mode on web, `manual-qa` captures the running UI with the first avail
 
 **In T3 Code:** no tooling to set up — installing the app and, for a dev build, running Metro are still yours. The agent loads the device tools, picks the single latest iPhone (or the device you name, Android included), opens it in your Device panel, drives it through the `agent-device` command `device_open` returns, and closes it when the run ends. It never drives the device UI with `simctl` / `adb` / ssh — those stay for builds, installs, Metro and logs.
 
-**Outside T3 Code (iOS only), preferred:** install [Orca](https://orca.computer) so `orca` is on PATH with emulator support (`orca emulator --help`). Agents attach a device and drive taps/type/gestures without Accessibility clicks.
+**Outside T3 Code, preferred (iOS; Android too when the session runs in Orca):** install [Orca](https://orca.computer) so `orca` is on PATH with emulator support (`orca emulator --help`). Agents attach a device and drive taps/type/gestures without Accessibility clicks.
 
 **Outside T3 Code, fallback (Xcode):** the installer registers the Xcode MCP for you on macOS. Two things only you can do:
 
