@@ -50,6 +50,9 @@ fi
 if sh bootstrap/tests/mempalace-hooks.sh > "$tmp/out" 2>&1; then row PASS "bootstrap/tests/mempalace-hooks.sh"; else row FAIL "bootstrap/tests/mempalace-hooks.sh"; fi
 indent "$tmp/out"
 
+if sh bootstrap/tests/bootstrap-check.sh > "$tmp/out" 2>&1; then row PASS "bootstrap/tests/bootstrap-check.sh"; else row FAIL "bootstrap/tests/bootstrap-check.sh"; fi
+indent "$tmp/out"
+
 if sh tests/install.sh > "$tmp/out" 2>&1; then row PASS "tests/install.sh"; else row FAIL "tests/install.sh"; fi
 indent "$tmp/out"
 

@@ -7,7 +7,8 @@
 # A hook cannot *force* a slash command — it injects this instruction via
 # SessionStart additionalContext; Claude then acts on it.
 
-reg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.bootstrapped-projects"
+# Always $HOME/.claude: Orca sets CLAUDE_CONFIG_DIR to a per-profile dir that /bootstrap never writes to.
+reg="$HOME/.claude/.bootstrapped-projects"
 
 # Resolve the project root: CLAUDE_PROJECT_DIR, else .cwd from stdin JSON, else $PWD.
 d="${CLAUDE_PROJECT_DIR:-}"
@@ -27,6 +28,12 @@ done
 
 # Already bootstrapped? (exact line match)
 if [ -f "$reg" ] && grep -qxF "$d" "$reg" 2>/dev/null; then
+  exit 0
+fi
+
+# A git worktree inherits its main checkout's bootstrap (tools are machine-wide, indexes are seeded from main).
+common="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+if [ -n "$common" ] && [ -f "$reg" ] && grep -qxF "$(dirname "$common")" "$reg" 2>/dev/null; then
   exit 0
 fi
 

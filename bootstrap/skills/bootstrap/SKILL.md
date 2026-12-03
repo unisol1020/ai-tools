@@ -31,7 +31,7 @@ If the command is missing, skip this section.
 
 ## Steps
 
-1. **Resolve repo + bootstrapped state.** `root = $(git rev-parse --show-toplevel 2>/dev/null || pwd)`. If `root` is already a line in `~/.claude/.bootstrapped-projects`, tell the user it's already bootstrapped and ask whether to re-run (refresh deps / re-index) or stop.
+1. **Resolve repo + bootstrapped state.** `root = $(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")`, falling back to `pwd` outside git — a worktree resolves to its main checkout, so one entry covers every worktree. If `root` is already a line in `~/.claude/.bootstrapped-projects`, tell the user it's already bootstrapped and ask whether to re-run (refresh deps / re-index) or stop.
 
 2. **Install + configure the extensions.** Run the bundled setup script — it detects what's present and installs only the gaps, idempotently:
    ```bash
