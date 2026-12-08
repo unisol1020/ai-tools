@@ -15,4 +15,4 @@ Other routes:
 - Brief an agent with what it cannot cheaply find: the link, known paths, the decision made, its job's boundary.
 - `OUT_OF_SCOPE:` from an engineer: widen the brief on purpose or move to Plan. Never resend it.
 
-Choosing "Approve and build" or the phase-1 option on the architect's approval card is my explicit opt-in to run the `build-plan` workflow for that plan, re-plan relaunches included. So is `build-plan opt-in: <owner>` in a bot job spec for a task I sent. Nothing else starts a workflow.
+Any build option on the architect's approval card is my explicit opt-in to run the `build-plan` workflow for that plan, here or through the bot I pick, re-plan relaunches included. So is `build-plan opt-in: <owner>` in a bot job spec for a task I sent. Nothing else starts a workflow.

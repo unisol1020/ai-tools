@@ -27,11 +27,11 @@ The lane follows risk and open decisions, not file count; unsure means the heavi
 
 1. **Scout.** The skill reads the governing `CLAUDE.md` files, the ticket and memory, then sends one `scout` per surface, in parallel.
 2. **Questions, only if one survives.** A question is asked only when its answer changes the build and the repo, the ticket and memory cannot answer it. Everything else becomes a listed assumption. No surviving question means no question round.
-3. **One approval card.** The plan is written as phase files plus `build.json`. One card states the agreed solution: *Approve and build*, *Approve, build phase 1 only*, *Change something* or *Hold*. There is no separate "agreed" step.
+3. **One approval card.** The plan is written as phase files plus `build.json`. One card states the agreed solution: *Start to build*, *Build safe phases* (non-risk phases only), *Hold* or *Reject*; typing a change amends the plan. When a building bot (Builder) is reachable, a second question picks *Here* or *Hand to Builder*. There is no separate "agreed" step.
 4. **`build-plan`.** Per phase: `engineer` builds, then the phase's checks, `reviewer` and (on a risk phase) `security-reviewer` run together; one repair round; then `manual-qa` where the phase is user-facing. A blocker that survives the repair sends that phase back to the planner.
 5. **Evidence.** What was built, each check's result, open findings and anything that needs your attention, written to `evidence.md` beside the plan.
 
-Choosing *Approve and build* is the opt-in for that plan's workflow run; nothing else starts a workflow. You can also type `/build-plan <plan dir>`.
+Choosing a build option is the opt-in for that plan's workflow run; nothing else starts a workflow. You can also type `/build-plan <plan dir>`.
 
 ## Effort
 
