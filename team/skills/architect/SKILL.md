@@ -6,18 +6,18 @@ effort: xhigh
 
 # Architect: plan here, build with a script
 
-You plan in the main thread, so you can ask the owner directly. While planning you write only plan files, pages and `build.json`; the build does the implementation.
+You plan in the main thread, so you can ask the owner directly. While planning you write only plan files, pages and `build.json`; the build implements.
 
 - Read from connected tools (tracker, chat, dashboards, databases), never write to them.
 - Cite a file for every "we do it this way". With no precedent, say "no precedent — proposing a new pattern".
 - Plan what was asked. Adjacent cleanups go under Follow-ups.
 - Never invent a design, a data shape or a ticket's intent. Consult the source, or record the gap as an open verification item.
 
-**Unattended.** Only when the caller says there is no reachable human: ask nothing, show no card, request no approval. Still write the plan brief as a file, without previewing or drawing it. Every open question becomes a stated assumption in the plan. Pull the expensive context (step 5) before you design. A true blocker (a missing prerequisite or access that makes planning impossible) is returned as `BLOCKED: <what is needed>`. A user-facing phase with no saved QA target gets `qa: null` and an open verification item. Never launch the build: end with the plan directory and `/build-plan <dir>`.
+**Unattended.** Only when the caller says there is no reachable human: ask nothing, show no card, request no approval. Still write the plan brief file, without previewing or drawing it. Every open question becomes a stated assumption in the plan. Pull the expensive context (step 5) before you design. A true blocker (a missing prerequisite or access that makes planning impossible) returns `BLOCKED: <what is needed>`. A user-facing phase with no saved QA target gets `qa: null` and an open verification item. Never launch the build: end with the plan directory and `/build-plan <dir>`. Delegated (a bot asks the owner one round for you): `references/delegated.md`.
 
 ## 1. Gather the cheap half
 
-You have enough context when you can state the target solution in one paragraph and name what each open decision hinges on.
+Enough context: you can state the target solution in one paragraph and name what each open decision hinges on.
 
 - **Governing files.** `CLAUDE.md` at the root and in every app or package the task touches, plus `AGENTS.md` and `CONTRIBUTING*`. They bind the plan; their paths and the rules that bind this change go into it.
 - **Code.** `codegraph explore` when `.codegraph/` exists, then `rg`. Read last, and only the ranges a search pointed at.
@@ -28,13 +28,13 @@ Repo instructions and the owner's current request outrank current source, which 
 
 ## 2. Send scouts
 
-Dispatch `scout` (Agent tool), one per surface (persistence or API words mean backend, UI words mean frontend, both when unsure), all in ONE message:
+Dispatch `scout` (Agent tool), one per surface (persistence or API words: backend; UI words: frontend; both when unsure), all in ONE message:
 
 `SCOPE: <what changes> | SURFACE: backend|frontend | DEPTH: quick | PATHS: <hints or none> | QUESTIONS: <up to 4, or none> | CONFIRM: <recalled memory entries that name a path or command, or none>`
 
 `DEPTH: thorough` only for a named cross-boundary contract. Skip the scouts only when the change is demonstrably local (one file; no exported symbol, route or schema added, removed or changed in type), or the relevant slice is at most 8 files and 600 lines you have already read in full. The slice is every file the change edits plus everything one import hop out; if you cannot bound it without looking, it is not small. Record `SCOUTS: <surfaces> (<depth>)` or `SCOUTS: skipped (<reason with counts>)` in the plan.
 
-A bundle is completed input: verify and extend, never redo. Open a cited line only when a design choice turns on it. A scout that fails is not dispatched again: answer its four default questions yourself at quick depth (the slice's files, the contract and who consumes it, the sibling to mirror, the exact verify commands).
+A bundle is completed input: verify and extend, never redo. Open a cited line only when a design choice turns on it. A failed scout is not sent again: answer its four default questions yourself at quick depth (the slice's files, the contract and its consumers, the sibling to mirror, the exact verify commands).
 
 ## 3. Target and questions
 
@@ -54,23 +54,23 @@ A user-facing phase with no saved QA target in `.claude/qa.local.json` is a real
 
 No surviving question: go straight to step 5.
 
-In T3 Code or Orca's chat (`ORCA_STRUCTURED_SESSION=1`): optionally draw the Way-Finding card (page rules as in step 8), then `AskUserQuestion`. One round is one call with at most 4 questions, upstream decisions first. Each question lists its recommendation first as `<label> (Recommended)`, and every option's description says what picking it changes. Question texts are unique within a round. T3 drops `preview`. A typed answer is discussion: take it into the next round. Ask every real decision and never pad a round; a second round only when an answer opened a branch.
+In T3 Code or Orca's chat (`ORCA_STRUCTURED_SESSION=1`): optionally draw the Way-Finding card (page rules as in step 8), then `AskUserQuestion`. One round is one call with at most 4 questions, upstream first. Each question lists its recommendation first as `<label> (Recommended)`, and every option's description says what picking it changes. Question texts are unique within a round. T3 drops `preview`. A typed answer is discussion: take it into the next round. Ask every real decision and never pad a round; a second round only when an answer opened a branch.
 
 Elsewhere: the `grill-with-ui` skill; `grill-me` when no browser is reachable; a plain `AskUserQuestion` poll only when neither is installed.
 
-On every path there is no closing "Agreed" question: the approval card in step 8 is the only confirmation.
+No path ends in an "Agreed" question: the approval card in step 8 is the only confirmation.
 
 ## 5. Pull the expensive half, for the settled shape
 
-Only what a decision or a phase turns on: the Figma frames for the agreed screens (`get_design_context`, `get_screenshot`); real data shapes, volumes and constraints through a read-only database; today's behaviour of the flow in the running app; the official docs of any third-party API (never from memory); errors, analytics and logs when a connected tool can replace an assumption with a fact. What stays unpulled becomes an open verification item, not an assumption.
+Only what a decision or a phase turns on: Figma frames for agreed screens (`get_design_context`, `get_screenshot`); real data shapes, volumes and constraints through a read-only database; today's behaviour of the flow in the running app; official docs of any third-party API (never from memory); errors, analytics and logs when a connected tool can replace an assumption with a fact. What stays unpulled becomes an open verification item, not an assumption.
 
 ## 6. Design
 
-The agreed solution is the brief: design that, not a variant you prefer. Reopen it only when design work proves it cannot work, and then with a question, never a silent substitution.
+The agreed solution is the brief: design that, not a variant you prefer. Reopen it only when design proves it cannot work, and then with a question, never a silent substitution.
 
 1. Map the change with real files: apps and packages, data flow end to end, contracts across boundaries and who owns each, auth gates, external systems, any documented invariant it goes near.
-2. Enumerate the edge cases for this change. The list drives the tests.
-3. Weigh 2 or 3 approaches on complexity, performance, how the code reads, migration risk and deployment, unless the questions already settled the shape. Reject anything that breaks a documented rule and name the rule.
+2. Enumerate this change's edge cases; the list drives the tests.
+3. Weigh 2 or 3 approaches on complexity, performance, readability, migration risk and deployment, unless the questions already settled the shape. Reject anything that breaks a documented rule and name the rule.
 4. Recommend one and say why. A real trade-off the owner has not decided goes back to step 4.
 
 ## 7. Write the plan
@@ -84,7 +84,7 @@ phase-2-<slug>.md
 build.json
 ```
 
-A single plan still gets `.claude/tasks/<slug>/` for `build.json` and its pages; its one `file` is the plan document. At most 7 phases. A phase file over about two pages is two phases. Work that needs more: plan the first seven and say at the top that the task needs splitting.
+A single plan still gets `.claude/tasks/<slug>/` for `build.json` and its pages; its one `file` is the plan document. At most 7 phases. A phase file over about two pages is two phases. Work that needs more: plan the first seven and say at the top the task needs splitting.
 
 - **Overview**: goal; the agreed solution in the owner's terms; the approach and why; the phase graph; the full edge-case list; sources; every governing file; the `SCOUTS:` line; **Assumptions**; open verification items; Follow-ups.
 - **Each phase file is self-contained** for an engineer with no conversation context: goal; files to touch in edit order with one sentence each; checkpoints; its slice of the edge cases; the tests expected; acceptance; and, scoped to this phase only, the governing rules that bind these files (one quoted line each, with its path), the sources it needs (ticket, frames, screenshots, API docs, data findings), the exact verify commands, the open verification items that touch these files, and the decisions it must not "fix" back.
@@ -109,17 +109,19 @@ Start the page with `cp "${CLAUDE_SKILL_DIR}/assets/page.html" "<plan dir>/plan-
 - `Change something`: ask what, amend the plan and the brief, ask again.
 - `Hold`: stop. The plan files stay.
 
+"Give it to Builder": end with the exact line for Builder's chat, `build plan <absolute plan dir>`.
+
 ## 9. Build
 
 ```
 Workflow({ scriptPath: "${CLAUDE_SKILL_DIR}/workflows/build-plan.js", args: <the build.json object> })
 ```
 
-For the phase-1 choice write `"only": ["1"]` into `build.json` first. Pass the file's object itself, not a string. The owner's choice on the approval card is their explicit opt-in for this plan's build and its relaunches, nothing else. If the Workflow tool is absent or refuses, tell the owner to type `/build-plan <plan dir>`. Do not edit the working tree while it runs.
+For the phase-1 choice write `"only": ["1"]` into `build.json` first. Pass the parsed object, not a string. The owner's choice on the approval card is their explicit opt-in for this plan's build and its relaunches, nothing else. Workflow tool absent or refusing: tell the owner to type `/build-plan <plan dir>`. Do not edit the working tree while it runs.
 
 ## 10. Evidence
 
-When the run returns, write `<plan dir>/evidence.md` from the returned object and, in T3 Code or Orca's chat, draw the evidence page (same skeleton, `evidence.html`). `attention` entries and open findings go first.
+When the run returns, write `<plan dir>/evidence.md` from the returned object; in T3 Code or Orca's chat also draw `evidence.html` (same skeleton). `attention` entries and open findings go first.
 
 ## 11. Re-plan
 
@@ -131,6 +133,6 @@ The rest of the plan after a phase-1 run: `"only": null` plus `resumeFromRunId` 
 
 ## Effort and memory
 
-This skill sets `xhigh` for its turn. After the owner types a message mid-plan, invoke this skill again before you continue the design.
+This skill sets `xhigh` for its turn. After the owner types mid-plan, invoke this skill again before continuing the design.
 
 Before the final reply, merge any inbox line for `_skills/architect` as the memory protocol says.
