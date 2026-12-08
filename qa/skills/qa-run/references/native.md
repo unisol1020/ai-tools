@@ -2,6 +2,18 @@
 
 Runs the same FUNCTIONAL charter / DESIGN comparison, but against a device instead of a browser. iOS is the default; Android needs T3 Code or Orca.
 
+## Device lease (`simlease`)
+
+T3 sessions, Orca worktrees and bots share the same Simulator or Emulator. When `command -v simlease` succeeds, take turns through it; when it is missing, skip this section.
+
+- **Your ids:** `<id>` is your session or thread id (the task id in task mode); on the Orca rungs use your worktree id instead (`orca worktree current --json` → `result.worktree.id`), so your own Orca helper never counts against you. Pass `--owns <other-id>` to `status` and `acquire` for any other holder the status lists that is yours, such as your T3 `t3-…` agent-device session when you know it.
+- **Before driving:** `simlease status <ios|android> --holder <id> --json` (add `--device <udid|serial>` when more than one is booted). `free` → go on. Any other verdict (`busy`, `abandoned`, `frozen`) with another holder → wait: re-check every 2 minutes for at most 20 minutes, then stop the native part and report it UNVERIFIED-busy with the holders and the reason from the status.
+- **Exit 2, or `frozen` with no other holder:** stop the native part and report it UNVERIFIED, with simlease's message as the reason.
+- **On start, before `device_open`, `<ad> open` or `orca emulator attach`:** `simlease acquire <platform> --holder <id> --json`. Exit 3 means someone else got it first: go back to waiting.
+- **While driving:** `simlease heartbeat <platform> --holder <id>` at least every 5 minutes. A lease with no heartbeat for 10 minutes goes stale.
+- **At the end, pass or fail:** `simlease release <platform> --holder <id>`, before `device_close` or `orca emulator kill`.
+- **Never `free` or `notice` from a QA run.** Taking a device from another holder is for the caller that owns that policy, not for QA.
+
 ## Probe: which driver this session has
 
 The host decides, and it is detected as in `web-driver.md` ("Which app is running you"), never from the worktree path:
@@ -40,8 +52,11 @@ No usable rung outside T3 → register the Xcode MCP if it's missing, fall back 
 **Outside T3 Code, shared**
 1. **A booted simulator**: `orca emulator devices --json` (look for `state: "booted"`) or `xcrun simctl list devices booted`. Boot if needed: `orca emulator attach "<name>" --json` and/or `xcrun simctl boot "<name>"; open -a Simulator`.
 
+**Outside T3 Code, Android (Orca, rung 2)**
+1. **A booted emulator**: `orca emulator devices --json` (`backend: "android"`, `state: "booted"`); otherwise `orca emulator attach <avd> --json` boots the AVD. `adb` lives in the Android SDK (`$ANDROID_HOME/platform-tools`, on macOS `~/Library/Android/sdk/platform-tools`) and is often not on PATH.
+
 **When using Orca (rung 2)**
-2. Orca on PATH with emulator support (`orca emulator list --json` or `devices --json`). Attach the target device for the worktree if not already active: `orca emulator attach "<name-or-id>" --json`.
+2. Orca on PATH with emulator support (`orca emulator list --json` or `devices --json`). Attach the target device for the worktree if not already active, after `simlease acquire`: `orca emulator attach "<name-or-id>" --json`.
 
 **When falling back to rung 3 (Xcode DeviceInteraction), or for builds**
 3. **Xcode MCP registered**: `claude mcp get xcode` (else `claude mcp add -s user --transport stdio xcode -- xcrun mcpbridge`).
@@ -57,7 +72,7 @@ Prefer what's already running (the dev's metro/Expo session; don't kill it). Oth
 
 T3 Code hands every agent its own device rules at start ("T3 Code devices"): load the tools, `device_open`, every UI action through the `agent-device` command it returns, what `simctl` / `adb` / ssh stay fine for, what to do when a tool fails. Follow those. `<ad>` below is that command. This kit adds:
 
-- **Open early**: the first use builds an XCTest runner (a couple of minutes, not a hang), so fire `device_open` before you finish reading the charter.
+- **Open early**: the first use builds an XCTest runner (a couple of minutes, not a hang), so fire `device_open` right after `simlease acquire`, before you finish reading the charter.
 - **Launch**: `<ad> apps` lists ids; `<ad> open <id> --relaunch` for a clean start, `--metro-port <p>` for a dev build, `<ad> open <id> <deep-link-url>` for a deep link.
 - **See**: `<ad> snapshot -i` gives the accessibility tree with `@eN` refs; that snapshot is your hierarchy. Take one after every meaningful action; never chain blind taps.
 - **Act**: `<ad> press @eN --settle`, `<ad> fill @eN "text" --settle`, `<ad> alert accept`, `<ad> settings appearance dark`. Refs beat coordinates.
@@ -79,6 +94,7 @@ Coords are **normalized 0..1**. Prefer AX frames over guessing.
 - **Navigate**: prefer in-app controls + deep links; use home/gestures when the flow needs them.
 - **Logs**: `xcrun simctl spawn booted log stream --predicate 'processImagePath CONTAINS "<AppName>"' --timeout 5s` (Android: `orca emulator logcat --json`).
 - **DESIGN mode**: the simctl / adb (or Orca stream) screenshot IS the capture; compare at the ≥90% / 1:1 bar.
+- **Close it**: `orca emulator kill --json` when the run ends, pass or fail. It leaves the device booted; a helper left running holds the device until Orca quits.
 
 ## See the screen → act → verify: **Xcode DeviceInteraction path** (rung 3)
 
@@ -118,7 +134,7 @@ Only when rungs 2–4 are all unavailable; this is the brittle one:
 
 ## What Bash may touch outside T3 Code
 
-`xcrun simctl` (screenshot/boot/install/launch/openurl/log), `open -a Xcode/Simulator`, `orca emulator …`, `orca computer …` against the Simulator window (rung 4), and (rung 5 only) `osascript` clicks/keystrokes into the **Simulator process only**. Never script any other app.
+`xcrun simctl` (screenshot/boot/install/launch/openurl/log), `adb` against the emulator (pull a screencap, install, logcat), `simlease` (status/acquire/heartbeat/release only), `open -a Xcode/Simulator`, `orca emulator …`, `orca computer …` against the Simulator window (rung 4), and (rung 5 only) `osascript` clicks/keystrokes into the **Simulator process only**. Never script any other app.
 
 ## Caveats
 

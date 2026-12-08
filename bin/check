@@ -1,5 +1,5 @@
 #!/bin/sh
-# check — offline lint for the kit: shell syntax, agent-memory selfcheck, handoff, crew-cost, build-plan and mempalace-hooks tests, the installer test, prompt budgets, retired names in prompts, JSON.
+# check — offline lint for the kit: shell syntax, agent-memory selfcheck, handoff, crew-cost, simlease, build-plan and mempalace-hooks tests, the installer test, prompt budgets, retired names in prompts, JSON.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ai-tools-check.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -39,6 +39,9 @@ if command -v python3 >/dev/null 2>&1; then
 else
   row SKIP "team/tests/crew-cost/run.sh (python3 not installed)"
 fi
+
+if command -v python3 >/dev/null 2>&1; then run "qa/tests/test_simlease.py" python3 -I qa/tests/test_simlease.py
+else row SKIP "qa/tests/test_simlease.py (python3 not installed)"; fi
 
 if command -v node >/dev/null 2>&1; then
   if sh team/tests/build-plan/run.sh > "$tmp/out" 2>&1; then row PASS "team/tests/build-plan/run.sh"; else row FAIL "team/tests/build-plan/run.sh"; fi

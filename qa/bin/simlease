@@ -1,0 +1,917 @@
+#!/bin/sh
+set -eu
+command -v python3 >/dev/null 2>&1 || { echo "simlease: python3 is required" >&2; exit 2; }
+exec python3 -I - "$@" <<'PY'
+import argparse, contextlib, fcntl, glob, hashlib, json, math, os, re, shlex, shutil, stat, struct, subprocess, sys, tempfile, time, zlib
+from collections import namedtuple
+from datetime import datetime, timezone
+
+USAGE = """usage: simlease <command> <ios|android> [--device <udid|serial>] [--holder <id>] [--owns <id>]... [--json]
+
+Who holds the iOS Simulator or Android Emulator, whether they are active, whether it is frozen. Hands out a
+cooperative lease, and frees an abandoned or frozen device only after a recorded notice. It never resets or
+removes a device.
+
+commands:
+  status <platform> [--holder <id>]    free | busy | abandoned | frozen, with the holders and the reason
+  acquire <platform> --holder <id>     take the lease: exit 0 with it, exit 3 with the status when not free
+  heartbeat <platform> --holder <id>   keep your lease live (stale after 10 min without one)
+  release <platform> --holder <id>     drop your lease
+  sample <platform>                    record a screen hash; a changed screen counts as activity
+  notice <platform> --holder <id>      record and print the one-line notice that free requires
+  free <platform> --holder <id> [--dry-run]
+      abandoned, notice at least 5 min old: stop Orca helpers of other worktrees, take the lease, leave it booted
+      frozen, notice recorded: shut the device down, boot it again, take the lease
+
+Without --device: the single booted device. State: ${XDG_STATE_HOME:-~/.local/state}/simlease/.
+--owns <id>: another holder id that is yours (your Orca worktree id, your T3 agent-device session), never counted
+against you. Repeat it for several.
+Holder sources: lease, t3 (agent-device session logs, read only), orca (emulator sessions), process (ps), human
+(front app and HID idle time). A source that fails is unknown; the verdict uses the rest and names it.
+A t3 session holds the device only while unclosed, newer than the last acquire or free here, under 4 h idle,
+and not naming another device.
+abandoned needs 20 min of `simlease sample` coverage: a gap over 20 min (sleep, clock jump) restarts the clock.
+SIMLEASE_HEALTH_TIMEOUT overrides the 15 s health probe timeout.
+Exit: 0 ok, 1 an action failed, 2 usage or device error, 3 refused (not free, not the holder, no notice)."""
+
+LEASE_TTL = 10 * 60
+IDLE_LIMIT = 20 * 60
+SLEEP_GAP = 2 * LEASE_TTL
+HUMAN_IDLE = 20 * 60
+NOTICE_WAIT = 5 * 60
+FROZEN_SPAN = 60
+BOOT_WAIT = 120
+BOOT_POLL = 2
+CMD_TIMEOUT = 30
+TAIL_BYTES = 64 * 1024
+STATUS_BAR_SHARE = 0.08
+MAX_SAMPLES = 500
+SAMPLE_KEEP = 24 * 3600
+T3_HOLD_MAX = 4 * 3600
+FUTURE_SLACK = 300
+STEP_TIMEOUT = 60
+ATTACH_TIMEOUT = 240
+EXIT_OK, EXIT_FAIL, EXIT_ERROR, EXIT_REFUSED = 0, 1, 2, 3
+PLATFORMS = ("ios", "android")
+SOURCES = ("lease", "t3", "orca", "process", "human")
+DEVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+HOLDER_ID = re.compile(r"^[^\x00-\x1f\x7f]{1,200}$")
+OWN_PROCESS = re.compile(r"CoreSimulator|launchd_sim|Simulator\.app/|qemu-system|simlease", re.I)
+PROCESS_KINDS = (("t3", re.compile(r"T3 Code|t3code|agent-device|/\.t3/", re.I)),
+                 ("orca", re.compile(r"orca", re.I)),
+                 ("xcode", re.compile(r"Xcode\.app|xcodebuild", re.I)))
+DEVICE_WINDOW = {"ios": re.compile(r"^Simulator$"), "android": re.compile(r"qemu-system|emulator", re.I)}
+T3_SESSIONS = "~/.t3/userdata/device/agent-device/sessions"
+T3_DEVICE_KEYS = ("udid", "deviceUdid", "deviceId", "serial", "device", "deviceName")
+
+Ran = namedtuple("Ran", "rc out err")
+
+
+class Stop(Exception):
+    def __init__(self, message, code=EXIT_ERROR, payload=None):
+        super().__init__(message)
+        self.code, self.payload = code, payload
+
+
+def health_timeout():
+    try:
+        value = float(os.environ.get("SIMLEASE_HEALTH_TIMEOUT", "15"))
+    except ValueError:
+        return 15.0
+    return value if 0 < value <= 600 else 15.0
+
+
+def ran(cmd, timeout=CMD_TIMEOUT, text=True):
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return Ran(None, "" if text else b"", f"{os.path.basename(cmd[0])}: timed out after {timeout:g} s")
+    except OSError as e:
+        return Ran(None, "" if text else b"", f"{os.path.basename(cmd[0])}: {e.strerror or e}")
+    out = p.stdout.decode("utf-8", "replace") if text else p.stdout
+    return Ran(p.returncode, out, p.stderr.decode("utf-8", "replace").strip()[:300])
+
+
+def why(r):
+    return r.err or f"exit {r.rc}"
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(ts, (int, float)) else None
+
+
+def clock(ts):
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def minutes(seconds):
+    return max(0, int(seconds // 60))
+
+
+def number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def parse_ts(v):
+    try:
+        if number(v):
+            ts = float(v) / 1000 if v > 1e12 else float(v)
+        elif isinstance(v, str):
+            d = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+            ts = (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+        else:
+            return None
+    except (ValueError, OverflowError):
+        return None
+    return ts if math.isfinite(ts) and ts <= time.time() + FUTURE_SLACK else None
+
+
+def sdk_tool(*parts):
+    for base in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"), os.path.expanduser("~/Library/Android/sdk")):
+        if base:
+            p = os.path.join(base, *parts)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    return shutil.which(parts[-1])
+
+
+def adb():
+    path = sdk_tool("platform-tools", "adb")
+    if not path:
+        raise Stop("adb not found (looked in $ANDROID_HOME, $ANDROID_SDK_ROOT, ~/Library/Android/sdk/platform-tools, PATH)")
+    return path
+
+
+def booted_devices(platform):
+    if platform == "ios":
+        r = ran(["xcrun", "simctl", "list", "devices", "booted", "-j"])
+        if r.rc != 0:
+            raise Stop(f"cannot list booted simulators: {why(r)}")
+        try:
+            groups = json.loads(r.out).get("devices")
+        except (ValueError, AttributeError):
+            raise Stop("cannot parse `xcrun simctl list devices booted -j`")
+        found = []
+        for rows in (groups.values() if isinstance(groups, dict) else []):
+            for d in rows if isinstance(rows, list) else []:
+                if isinstance(d, dict) and d.get("state") == "Booted" and DEVICE_ID.match(str(d.get("udid") or "")):
+                    found.append({"id": d["udid"], "name": str(d.get("name") or d["udid"])})
+        return found
+    r = ran([adb(), "devices"])
+    if r.rc != 0:
+        raise Stop(f"cannot list adb devices: {why(r)}")
+    found = []
+    for line in r.out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" and DEVICE_ID.match(parts[0]):
+            found.append({"id": parts[0], "name": parts[0]})
+    return found
+
+
+def resolve_device(platform, wanted):
+    devices = booted_devices(platform)
+    if wanted:
+        for d in devices:
+            if d["id"] == wanted:
+                return d, True
+        return {"id": wanted, "name": wanted}, False
+    if not devices:
+        return None, False
+    if len(devices) > 1:
+        listing = ", ".join(f"{d['name']} ({d['id']})" for d in devices)
+        raise Stop(f"{len(devices)} booted {platform} devices, pass --device: {listing}")
+    return devices[0], True
+
+
+def state_dir():
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "simlease")
+
+
+def state_path(platform, device):
+    return os.path.join(state_dir(), f"{platform}-{device}.json")
+
+
+def empty_state(platform, device):
+    return {"version": 1, "platform": platform, "device": device, "lease": None, "samples": [], "failures": [], "notice": None,
+            "claimed": None}
+
+
+def load_state(platform, device):
+    st = empty_state(platform, device)
+    path = state_path(platform, device)
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return st, None
+    except (OSError, ValueError) as e:
+        return st, f"unreadable state {path}: {e}"
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        return st, f"unrecognized state {path}"
+    lease = raw.get("lease")
+    if isinstance(lease, dict) and isinstance(lease.get("holder"), str) and number(lease.get("acquired")) and number(lease.get("heartbeat")):
+        st["lease"] = {"holder": lease["holder"], "acquired": float(lease["acquired"]), "heartbeat": float(lease["heartbeat"])}
+    samples = raw.get("samples") if isinstance(raw.get("samples"), list) else []
+    st["samples"] = [{"ts": float(s["ts"]), "hash": s["hash"]} for s in samples
+                     if isinstance(s, dict) and number(s.get("ts")) and isinstance(s.get("hash"), str)]
+    failures = raw.get("failures") if isinstance(raw.get("failures"), list) else []
+    st["failures"] = [float(x) for x in failures if number(x)]
+    n = raw.get("notice")
+    if isinstance(n, dict) and number(n.get("ts")) and all(isinstance(n.get(k), str) for k in ("holder", "verdict", "text")):
+        st["notice"] = {"ts": float(n["ts"]), "holder": n["holder"], "verdict": n["verdict"], "text": n["text"]}
+    if number(raw.get("claimed")):
+        st["claimed"] = float(raw["claimed"])
+    return st, None
+
+
+def safe_state_dir():
+    d = state_dir()
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        info = os.lstat(d)
+    except OSError as e:
+        raise Stop(f"cannot use the state dir {d}: {e.strerror or e}")
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise Stop(f"unsafe state dir {d}: it must be a real directory you own that group and others cannot write")
+    return d
+
+
+def save_state(st):
+    d = safe_state_dir()
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".simlease.")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, state_path(st["platform"], st["device"]))
+
+
+@contextlib.contextmanager
+def locked(platform, device):
+    safe_state_dir()
+    path = state_path(platform, device) + ".lock"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        raise Stop(f"cannot open the lock {path}: {e.strerror or e}")
+    with os.fdopen(fd, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def source_lease(st, state_error, t):
+    if state_error:
+        return None, state_error
+    lease = st["lease"]
+    if not lease or not 0 <= t - lease["heartbeat"] < LEASE_TTL:
+        return [], None
+    return [{"kind": "lease", "who": lease["holder"], "last_activity": lease["heartbeat"],
+             "detail": f"lease since {iso(lease['acquired'])}"}], None
+
+
+def platform_of(details):
+    p = details.get("platform")
+    if not isinstance(p, str) and isinstance(details.get("flags"), dict):
+        p = details["flags"].get("platform")
+    if not isinstance(p, str):
+        return None
+    p = p.lower()
+    return "android" if "android" in p else "ios" if p in ("ios", "apple", "simulator") or "ios" in p else None
+
+
+def devices_named(details):
+    named = set()
+    for scope in (details, details.get("flags") if isinstance(details.get("flags"), dict) else {}):
+        named.update(scope[k] for k in T3_DEVICE_KEYS if isinstance(scope.get(k), str) and scope[k])
+    return named
+
+
+def t3_session(path, device):
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        start = max(0, f.tell() - TAIL_BYTES)
+        f.seek(start)
+        lines = f.read().split(b"\n")
+    if start:
+        lines = lines[1:]
+    last = last_open = last_close = last_ok = platform = None
+    names_device, named = False, set()
+    needle = device.encode()
+    for raw in lines:
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        ts = parse_ts(ev.get("ts")) if isinstance(ev, dict) else None
+        if ts is None:
+            continue
+        last = ts if last is None else max(last, ts)
+        names_device = names_device or needle in raw
+        details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
+        platform = platform_of(details) or platform
+        named |= devices_named(details)
+        if ev.get("kind") == "request.started":
+            continue
+        if ev.get("status") != "error":
+            last_ok = ts if last_ok is None else max(last_ok, ts)
+        if ev.get("command") == "open" and ev.get("status") != "error":
+            last_open = ts if last_open is None else max(last_open, ts)
+        elif ev.get("command") == "close":
+            last_close = ts if last_close is None else max(last_close, ts)
+    return {"last": last, "open": last_open, "close": last_close, "ok": last_ok, "platform": platform, "names_device": names_device,
+            "named": named}
+
+
+def source_t3(platform, dev, since, t):
+    device = dev["id"]
+    holders = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(os.path.expanduser(T3_SESSIONS)), "*", "events.ndjson"))):
+        try:
+            s = t3_session(path, device)
+        except OSError as e:
+            return None, f"{path}: {e.strerror or e}"
+        if s["open"] is None or (s["close"] is not None and s["close"] >= s["open"]):
+            continue
+        if t - s["last"] > T3_HOLD_MAX or (since is not None and s["last"] < since):
+            continue
+        if s["named"] and not s["named"] & {device, dev["name"]}:
+            continue
+        if s["platform"] not in (None, platform) and not s["names_device"]:
+            continue
+        holders.append({"kind": "t3", "who": os.path.basename(os.path.dirname(path)), "last_activity": s["last"],
+                        "detail": "agent-device session opened and not closed", "_ok": s["ok"]})
+    return holders, None
+
+
+def source_orca(device):
+    r = ran(["orca", "emulator", "list", "--worktree", "all", "--json"])
+    if r.rc != 0:
+        return None, f"orca emulator list: {why(r)}"
+    try:
+        data = json.loads(r.out)
+    except ValueError:
+        return None, "orca emulator list: not JSON"
+    result = data.get("result", data) if isinstance(data, dict) else data
+    rows = result.get("sessions") if isinstance(result, dict) else result
+    if not isinstance(rows, list):
+        return None, "orca emulator list: no sessions array"
+    return [{"kind": "orca", "who": str(row.get("worktreeId") or "?"), "last_activity": None,
+             "detail": f"orca {row.get('backend') or 'emulator'} helper"}
+            for row in rows if isinstance(row, dict) and row.get("deviceUdid") == device], None
+
+
+def process_kind(pid, procs):
+    found, seen = set(), set()
+    while pid in procs and pid not in seen:
+        seen.add(pid)
+        ppid, cmd = procs[pid]
+        found.update(name for name, pattern in PROCESS_KINDS if pattern.search(cmd))
+        pid = ppid
+    return next((name for name, _ in PROCESS_KINDS if name in found), "terminal")
+
+
+def source_process(device):
+    r = ran(["ps", "-axo", "pid=,ppid=,etime=,command="])
+    if r.rc != 0:
+        return None, f"ps: {why(r)}"
+    procs = {}
+    for line in r.out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit():
+            procs[int(parts[0])] = (int(parts[1]), parts[3])
+    mine, pid = set(), os.getpid()
+    while pid not in mine:
+        mine.add(pid)
+        if pid not in procs:
+            break
+        pid = procs[pid][0]
+    mine.add(os.getppid())
+    names = re.compile(r"(?<![\w-])" + re.escape(device) + r"(?![\w-])")
+    holders = []
+    for pid, (_, cmd) in sorted(procs.items()):
+        if pid in mine or not names.search(cmd) or OWN_PROCESS.search(cmd):
+            continue
+        executable = os.path.basename(cmd.split()[0]) if cmd.split() else "?"
+        holders.append({"kind": "process", "who": f"{process_kind(pid, procs)} pid {pid}", "last_activity": None,
+                        "detail": f"{executable} pid {pid}"})
+    return holders, None
+
+
+def front_app_name(text):
+    m = re.search(r'"(?:LSDisplayName|name)"\s*=\s*"([^"]*)"', text) or re.match(r'\s*"([^"]+)"', text)
+    return m.group(1) if m else None
+
+
+def source_human(platform, t):
+    r = ran(["lsappinfo", "front"])
+    asn = r.out.split()[0] if r.rc == 0 and r.out.split() else None
+    if not asn:
+        return None, f"lsappinfo front: {why(r) if r.rc != 0 else 'no front app'}"
+    r = ran(["lsappinfo", "info", "-only", "name", asn])
+    name = front_app_name(r.out) if r.rc == 0 else None
+    if not name:
+        return None, f"lsappinfo info: {why(r) if r.rc != 0 else 'no app name'}"
+    if not DEVICE_WINDOW[platform].search(name):
+        return [], None
+    r = ran(["ioreg", "-c", "IOHIDSystem"])
+    m = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', r.out) if r.rc == 0 else None
+    if not m:
+        return None, f"ioreg: {why(r) if r.rc != 0 else 'no HIDIdleTime'}"
+    idle = int(m.group(1)) / 1e9
+    if idle >= HUMAN_IDLE:
+        return [], None
+    return [{"kind": "human", "who": "owner", "last_activity": t - idle,
+             "detail": f"{name} is the front app, input {minutes(idle)} min ago"}], None
+
+
+def probe_health(platform, device):
+    if platform == "ios":
+        r = ran(["xcrun", "simctl", "spawn", device, "launchctl", "print", "system"], timeout=health_timeout())
+        return r.rc == 0, None if r.rc == 0 else f"launchctl print system: {why(r)}"
+    r = ran([adb(), "-s", device, "shell", "getprop", "sys.boot_completed"], timeout=health_timeout())
+    ok = r.rc == 0 and r.out.strip() == "1"
+    return ok, None if ok else f"sys.boot_completed: {why(r) if r.rc != 0 else repr(r.out.strip())}"
+
+
+def record_health(st, ok, t):
+    if ok:
+        st["failures"] = []
+        return
+    failures = [x for x in st["failures"] if x <= t]
+    if failures and t - failures[-1] > SLEEP_GAP:
+        failures = []
+    st["failures"] = (failures + [t])[-10:]
+
+
+def is_frozen(st):
+    f = st["failures"]
+    return len(f) >= 2 and f[-1] - f[0] >= FROZEN_SPAN
+
+
+def screen_window(samples, t):
+    if not samples or samples[-1]["ts"] > t + 60 or t - samples[-1]["ts"] > SLEEP_GAP:
+        return None, None
+    i = len(samples) - 1
+    while i > 0 and 0 <= samples[i]["ts"] - samples[i - 1]["ts"] <= SLEEP_GAP:
+        i -= 1
+    run = samples[i:]
+    j = len(run) - 1
+    while j > 0 and run[j - 1]["hash"] == run[-1]["hash"]:
+        j -= 1
+    return run[0]["ts"], run[j]["ts"] if j else None
+
+
+def yours(rep):
+    return {rep["caller"], *rep["owns"]} - {None}
+
+
+def evaluate(platform, dev, booted, caller, st, state_error, t, owns=()):
+    rep = {"platform": platform, "device": dev["id"] if dev else None, "name": dev["name"] if dev else None,
+           "booted": booted, "caller": caller, "owns": sorted(set(owns)), "checked_at": iso(t), "holders": [],
+           "unknown_sources": []}
+    lease = st["lease"]
+    rep["lease"] = dict(lease, live=0 <= t - lease["heartbeat"] < LEASE_TTL) if lease else None
+    rep["notice"] = st["notice"]
+    if not booted:
+        rep.update(verdict="free", reason="no booted device" if not dev else "the device is not booted")
+        return rep
+    device = dev["id"]
+    probes = {"lease": lambda: source_lease(st, state_error, t), "t3": lambda: source_t3(platform, dev, st["claimed"], t),
+              "orca": lambda: source_orca(device), "process": lambda: source_process(device),
+              "human": lambda: source_human(platform, t)}
+    for name in SOURCES:
+        try:
+            found, error = probes[name]()
+        except Exception as e:
+            found, error = None, f"{type(e).__name__}: {e}"
+        if found is None:
+            rep["unknown_sources"].append({"source": name, "error": error or "failed"})
+        else:
+            rep["holders"].extend(found)
+    try:
+        ok, detail = probe_health(platform, device)
+    except Stop as e:
+        ok, detail = False, str(e)
+    record_health(st, ok, t)
+    rep["health"] = {"ok": ok, "detail": detail, "failures": [iso(x) for x in st["failures"]], "frozen": is_frozen(st)}
+    observed_since, last_change = screen_window(st["samples"], t)
+    mine = yours(rep)
+    others = [h for h in rep["holders"] if h["who"] not in mine]
+    stamps = [h["last_activity"] for h in others if h["last_activity"] is not None] + ([last_change] if last_change else [])
+    activity = max(stamps) if stamps else None
+    idle_since = max([x for x in (activity, observed_since) if x is not None], default=None)
+    rep.update(last_activity=iso(activity), last_screen_change=iso(last_change), watched_since=iso(observed_since),
+               idle_minutes=minutes(t - idle_since) if idle_since is not None else None,
+               _activity=activity, _observed_since=observed_since)
+    f = st["failures"]
+    t3_ok = [h["_ok"] for h in rep["holders"] if h["kind"] == "t3" and h.get("_ok") is not None and t - h["_ok"] <= FROZEN_SPAN]
+    alive = [h["last_activity"] for h in others if h["kind"] == "lease"] + ([last_change] if last_change else []) + t3_ok
+    used_since_failure = rep["health"]["frozen"] and any(x >= f[0] for x in alive)
+    if any(h["kind"] == "human" for h in others):
+        verdict, reason = "busy", "the owner is using the device"
+    elif used_since_failure:
+        verdict, reason = "busy", (f"{len(f)} health checks failed over {int(f[-1] - f[0])} s, but a lease heartbeat, "
+                                   "a screen change or a T3 event without an error after the first failure shows the device is alive")
+    elif rep["health"]["frozen"]:
+        verdict, reason = "frozen", f"{len(f)} health checks failed over {int(f[-1] - f[0])} s"
+    elif len(rep["unknown_sources"]) == len(SOURCES):
+        verdict, reason = "busy", "every holder source is unknown, so there is no evidence to free on"
+    elif not others:
+        verdict, reason = "free", "no live holder" + (" other than you" if any(h["who"] in mine for h in rep["holders"]) else "")
+    elif activity is not None and t - activity < IDLE_LIMIT:
+        verdict, reason = "busy", f"activity {minutes(t - activity)} min ago"
+    elif observed_since is None or t - observed_since < IDLE_LIMIT:
+        verdict, reason = "busy", ("the screen has not been sampled for 20 continuous minutes (a sleep or clock jump "
+                                   "restarts the clock); run `simlease sample` every few minutes")
+    else:
+        verdict, reason = "abandoned", f"holders exist and nothing happened for {rep['idle_minutes']} min"
+    if rep["unknown_sources"]:
+        reason += "; unknown: " + ", ".join(u["source"] for u in rep["unknown_sources"])
+    rep.update(verdict=verdict, reason=reason)
+    return rep
+
+
+def public(obj):
+    if isinstance(obj, dict):
+        return {k: (iso(v) if k in ("last_activity", "ts", "acquired", "heartbeat") and number(v) else public(v))
+                for k, v in obj.items() if not k.startswith("_")}
+    if isinstance(obj, list):
+        return [public(v) for v in obj]
+    return obj
+
+
+def describe(rep, t):
+    head = f"{rep['platform']} {rep['name']} ({rep['device']})" if rep["device"] else f"{rep['platform']}: no booted device"
+    lines = [f"{head}: {rep['verdict']}", f"  why: {rep['reason']}"]
+    for h in rep["holders"]:
+        seen = f"last activity {minutes(t - h['last_activity'])} min ago" if h["last_activity"] is not None else "no activity of its own"
+        lines.append(f"  holder {h['kind']} {h['who']}: {seen} ({h['detail']})")
+    for u in rep["unknown_sources"]:
+        lines.append(f"  unknown {u['source']}: {u['error']}")
+    if rep.get("lease"):
+        lines.append(f"  lease: {rep['lease']['holder']}, heartbeat {minutes(t - rep['lease']['heartbeat'])} min ago"
+                     + ("" if rep["lease"]["live"] else " (stale)"))
+    if rep.get("notice"):
+        lines.append(f"  notice {minutes(t - rep['notice']['ts'])} min ago: {rep['notice']['text']}")
+    return "\n".join(lines)
+
+
+def emit(args, payload, text):
+    print(json.dumps(public(payload), indent=2) if args.json else text)
+
+
+def holders_text(rep):
+    others = [f"{h['kind']} {h['who']}" for h in rep["holders"] if h["who"] not in yours(rep)]
+    return ", ".join(others) or "nobody"
+
+
+def orca_targets(rep):
+    return [h["who"] for h in rep["holders"] if h["kind"] == "orca" and h["who"] != "?" and h["who"] not in yours(rep)]
+
+
+def notice_text(rep, caller, t):
+    where = f"the {rep['platform']} device {rep['name']} ({rep['device']})"
+    if rep["verdict"] == "frozen":
+        return (f"simlease: {where} is frozen ({rep['reason']}). {caller} will shut it down and boot it again now; "
+                f"apps and data on it stay.")
+    helpers = orca_targets(rep)
+    stop = f", stop Orca's helper for {', '.join(helpers)}" if helpers else ""
+    return (f"simlease: {where} looks abandoned: held by {holders_text(rep)}, idle {rep['idle_minutes']} min. "
+            f"{caller} will take it over at {clock(t + NOTICE_WAIT)} (in {NOTICE_WAIT // 60} min){stop} and leave it booted, "
+            f"unless it is used before then.")
+
+
+def free_refusal(rep, st, t):
+    v, n = rep["verdict"], st["notice"]
+    if v == "abandoned":
+        if not n:
+            return "no notice recorded: run `simlease notice` first, then wait 5 min"
+        if t - n["ts"] < NOTICE_WAIT:
+            return f"the notice is {int(t - n['ts'])} s old; free is allowed from {clock(n['ts'] + NOTICE_WAIT)}"
+        if rep["_activity"] is not None and rep["_activity"] >= n["ts"]:
+            return "the device was used after the notice; notice again"
+        if rep["_observed_since"] is None or rep["_observed_since"] > n["ts"]:
+            return "the screen watch restarted after the notice (sleep or clock jump); notice again"
+        return None
+    if v == "frozen":
+        if not n or n["verdict"] != "frozen" or n["ts"] < st["failures"][0]:
+            return "no notice recorded for this freeze: run `simlease notice` first"
+        return None
+    return f"the device is {v} ({rep['reason']}); nothing to free"
+
+
+def avd_name(serial):
+    r = ran([adb(), "-s", serial, "emu", "avd", "name"])
+    first = r.out.strip().splitlines()[0].strip() if r.rc == 0 and r.out.strip() else ""
+    return first if DEVICE_ID.match(first) else None
+
+
+def free_plan(platform, device, rep):
+    if rep["verdict"] == "abandoned":
+        return [{"cmd": ["orca", "emulator", "kill", "--device", device, "--worktree", f"id:{w}", "--json"]}
+                for w in orca_targets(rep)], None
+    if platform == "ios":
+        return [{"cmd": ["xcrun", "simctl", "shutdown", device], "timeout": STEP_TIMEOUT},
+                {"cmd": ["xcrun", "simctl", "boot", device], "timeout": STEP_TIMEOUT}], "ios"
+    avd = avd_name(device)
+    if not avd:
+        raise Stop(f"cannot read the AVD name of {device} (`adb -s {device} emu avd name`); restart it by hand", EXIT_FAIL)
+    if shutil.which("orca"):
+        start = {"cmd": ["orca", "emulator", "attach", avd, "--json"], "timeout": ATTACH_TIMEOUT}
+    else:
+        emulator = sdk_tool("emulator", "emulator")
+        if not emulator:
+            raise Stop("neither orca nor the Android SDK emulator was found to start the AVD again", EXIT_FAIL)
+        start = {"cmd": [emulator, "-avd", avd], "background": True}
+    return [{"cmd": [adb(), "-s", device, "emu", "kill"], "timeout": STEP_TIMEOUT}, start], "android"
+
+
+def wait_booted(platform, device):
+    deadline = time.monotonic() + BOOT_WAIT
+    while True:
+        if platform == "ios":
+            try:
+                up = any(d["id"] == device for d in booted_devices("ios"))
+            except Stop:
+                up = False
+        else:
+            up = probe_health("android", device)[0]
+        if up:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(BOOT_POLL)
+
+
+def run_plan(plan, wait, device):
+    log = []
+    for step in plan:
+        if step.get("background"):
+            try:
+                subprocess.Popen(step["cmd"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                log.append({"cmd": shlex.join(step["cmd"]), "rc": 0, "detail": "started in the background"})
+            except OSError as e:
+                log.append({"cmd": shlex.join(step["cmd"]), "rc": None, "detail": str(e)})
+                return False, log
+            continue
+        r = ran(step["cmd"], timeout=step.get("timeout", CMD_TIMEOUT))
+        log.append({"cmd": shlex.join(step["cmd"]), "rc": r.rc, "detail": r.err})
+        if r.rc != 0:
+            return False, log
+    if wait:
+        up = wait_booted(wait, device)
+        log.append({"cmd": f"wait until {device} is booted ({BOOT_WAIT} s)", "rc": 0 if up else None,
+                    "detail": "booted" if up else "not booted in time"})
+        return up, log
+    return True, log
+
+
+def png_rows(png):
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, ihdr, idat = 8, None, []
+    while pos + 8 <= len(png):
+        length, kind = struct.unpack(">I4s", png[pos:pos + 8])
+        body = png[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR" and len(body) == 13:
+            ihdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+    if not ihdr or not idat:
+        return None
+    width, height, depth, color, _, _, interlace = ihdr
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
+    if interlace or not channels:
+        return None
+    stride = 1 + (width * channels * depth + 7) // 8
+    try:
+        raw = zlib.decompress(b"".join(idat))
+    except zlib.error:
+        return None
+    return (height, stride, raw) if len(raw) == stride * height else None
+
+
+def screen_hash(png):
+    rows = png_rows(png)
+    if rows is None:
+        return "file:" + hashlib.sha256(png).hexdigest()
+    height, stride, raw = rows
+    # The status bar clock ticks every minute; skip it, plus one row because PNG filters read the row above.
+    skip = int(height * STATUS_BAR_SHARE) + 1
+    return "rows:" + hashlib.sha256(raw[skip * stride:]).hexdigest()
+
+
+def screenshot(platform, device):
+    if platform == "android":
+        r = ran([adb(), "-s", device, "exec-out", "screencap", "-p"], text=False)
+        if r.rc != 0 or not r.out:
+            raise Stop(f"screencap failed: {why(r)}", EXIT_FAIL)
+        return r.out
+    with tempfile.TemporaryDirectory(prefix="simlease.") as d:
+        path = os.path.join(d, "screen.png")
+        r = ran(["xcrun", "simctl", "io", device, "screenshot", path])
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            data = b""
+    if r.rc != 0 or not data:
+        raise Stop(f"simctl screenshot failed: {why(r)}", EXIT_FAIL)
+    return data
+
+
+def lease_device(platform, holder, wanted):
+    if wanted:
+        return {"id": wanted, "name": wanted}
+    mine = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(state_dir()), f"{platform}-*.json"))):
+        device = os.path.basename(path)[len(platform) + 1:-len(".json")]
+        st, _ = load_state(platform, device)
+        if st["lease"] and st["lease"]["holder"] == holder:
+            mine.append(device)
+    if len(mine) == 1:
+        return {"id": mine[0], "name": mine[0]}
+    dev, _ = resolve_device(platform, None)
+    if not dev:
+        raise Stop(f"no booted {platform} device and no lease of yours; pass --device")
+    return dev
+
+
+def cmd_status(args, t):
+    dev, booted = resolve_device(args.platform, args.device)
+    if not dev:
+        rep = evaluate(args.platform, None, False, args.holder, empty_state(args.platform, ""), None, t, args.owns)
+        return emit(args, rep, describe(rep, t)) or EXIT_OK
+    with locked(args.platform, dev["id"]):
+        st, err = load_state(args.platform, dev["id"])
+        rep = evaluate(args.platform, dev, booted, args.holder, st, err, t, args.owns)
+        if booted:
+            save_state(st)
+    emit(args, rep, describe(rep, t))
+    return EXIT_OK
+
+
+def cmd_acquire(args, t):
+    dev, booted = resolve_device(args.platform, args.device)
+    if not dev:
+        raise Stop(f"no booted {args.platform} device; pass --device to lease one that is shut down")
+    with locked(args.platform, dev["id"]):
+        st, err = load_state(args.platform, dev["id"])
+        rep = evaluate(args.platform, dev, booted, args.holder, st, err, t, args.owns)
+        lease = st["lease"]
+        mine = bool(lease and lease["holder"] == args.holder and 0 <= t - lease["heartbeat"] < LEASE_TTL)
+        if mine or rep["verdict"] == "free":
+            st["lease"] = {"holder": args.holder, "acquired": lease["acquired"] if mine else t, "heartbeat": t}
+            if not mine:
+                st["claimed"] = t
+            save_state(st)
+            rep["lease"] = dict(st["lease"], live=True)
+            emit(args, {"acquired": True, "lease": st["lease"], "status": rep},
+                 f"simlease: {args.holder} holds {dev['name']} ({dev['id']}); heartbeat at least every 5 min")
+            return EXIT_OK
+        if booted:
+            save_state(st)
+    raise Stop(f"not acquired: {dev['name']} ({dev['id']}) is {rep['verdict']}: {rep['reason']}", EXIT_REFUSED,
+               {"acquired": False, "status": rep})
+
+
+def cmd_heartbeat_release(args, t):
+    dev = lease_device(args.platform, args.holder, args.device)
+    with locked(args.platform, dev["id"]):
+        st, _ = load_state(args.platform, dev["id"])
+        lease = st["lease"]
+        if args.command == "release" and not lease:
+            emit(args, {"released": False, "lease": None}, f"simlease: no lease on {dev['id']}; nothing to release")
+            return EXIT_OK
+        if not lease or lease["holder"] != args.holder:
+            holder = lease["holder"] if lease else "nobody"
+            raise Stop(f"{args.holder} is not the holder of {dev['id']} (held by {holder})", EXIT_REFUSED,
+                       {"ok": False, "lease": lease})
+        if args.command == "heartbeat":
+            lease["heartbeat"] = t
+            save_state(st)
+            emit(args, {"ok": True, "lease": lease}, f"simlease: heartbeat for {args.holder} on {dev['id']}")
+        else:
+            st["lease"] = None
+            save_state(st)
+            emit(args, {"released": True, "lease": None}, f"simlease: {args.holder} released {dev['id']}")
+    return EXIT_OK
+
+
+def cmd_sample(args, t):
+    dev, booted = resolve_device(args.platform, args.device)
+    if not booted:
+        raise Stop(f"no booted {args.platform} device to sample" + (f" ({dev['id']})" if dev else ""))
+    digest = screen_hash(screenshot(args.platform, dev["id"]))
+    with locked(args.platform, dev["id"]):
+        st, _ = load_state(args.platform, dev["id"])
+        previous = st["samples"][-1]["hash"] if st["samples"] else None
+        st["samples"] = [s for s in st["samples"] if t - SAMPLE_KEEP <= s["ts"] <= t][-(MAX_SAMPLES - 1):] + [{"ts": t, "hash": digest}]
+        save_state(st)
+    changed = previous is not None and previous != digest
+    emit(args, {"device": dev["id"], "ts": t, "hash": digest, "changed": changed},
+         f"simlease: sampled {dev['id']}: {'changed' if changed else 'unchanged' if previous else 'first sample'}")
+    return EXIT_OK
+
+
+def cmd_notice(args, t):
+    dev, booted = resolve_device(args.platform, args.device)
+    if not booted:
+        raise Stop(f"no booted {args.platform} device", EXIT_REFUSED)
+    with locked(args.platform, dev["id"]):
+        st, err = load_state(args.platform, dev["id"])
+        rep = evaluate(args.platform, dev, booted, args.holder, st, err, t, args.owns)
+        if rep["verdict"] not in ("abandoned", "frozen"):
+            save_state(st)
+            raise Stop(f"no notice: {dev['name']} ({dev['id']}) is {rep['verdict']}: {rep['reason']}", EXIT_REFUSED,
+                       {"noticed": False, "status": rep})
+        text = notice_text(rep, args.holder, t)
+        st["notice"] = {"ts": t, "holder": args.holder, "verdict": rep["verdict"], "text": text}
+        save_state(st)
+    rep["notice"] = st["notice"]
+    emit(args, {"noticed": True, "notice": st["notice"], "status": rep}, text)
+    return EXIT_OK
+
+
+def cmd_free(args, t):
+    dev, booted = resolve_device(args.platform, args.device)
+    if not booted:
+        raise Stop(f"no booted {args.platform} device to free", EXIT_REFUSED)
+    device = dev["id"]
+    with locked(args.platform, device):
+        st, err = load_state(args.platform, device)
+        rep = evaluate(args.platform, dev, booted, args.holder, st, err, t, args.owns)
+        refusal = free_refusal(rep, st, t)
+        if refusal:
+            save_state(st)
+            raise Stop(f"not freed: {refusal}", EXIT_REFUSED, {"freed": False, "refused": refusal, "status": rep})
+        plan, wait = free_plan(args.platform, device, rep)
+        commands = [shlex.join(s["cmd"]) for s in plan] + ([f"wait until {device} is booted ({BOOT_WAIT} s)"] if wait else [])
+        commands.append(f"take the lease for {args.holder}")
+        if args.dry_run:
+            save_state(st)
+            emit(args, {"freed": False, "dry_run": True, "verdict": rep["verdict"], "commands": commands, "status": rep},
+                 "\n".join([f"WOULD FREE {args.platform} {dev['name']} ({device}): {rep['verdict']}"] + [f"  {c}" for c in commands]))
+            return EXIT_OK
+        st["lease"] = {"holder": args.holder, "acquired": t, "heartbeat": t}
+        st["claimed"] = t
+        save_state(st)
+    ok, log = run_plan(plan, wait, device)
+    with locked(args.platform, device):
+        st, _ = load_state(args.platform, device)
+        if ok:
+            st["failures"], st["notice"] = [], None
+        if st["lease"] and st["lease"]["holder"] == args.holder:
+            st["lease"]["heartbeat"] = time.time()
+        save_state(st)
+    payload = {"freed": ok, "verdict": rep["verdict"], "steps": log, "lease": st["lease"]}
+    text = "\n".join([f"simlease: {'freed' if ok else 'FAILED to free'} {dev['name']} ({device}), was {rep['verdict']}; "
+                      f"{args.holder} holds the lease"] + [f"  {s['cmd']}: {'ok' if s['rc'] == 0 else s['detail'] or 'failed'}" for s in log])
+    emit(args, payload, text)
+    return EXIT_OK if ok else EXIT_FAIL
+
+
+def checked(pattern, label):
+    def check(value):
+        if not pattern.match(value):
+            raise argparse.ArgumentTypeError(f"invalid {label}: {value!r}")
+        return value
+    return check
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return EXIT_OK
+    p = argparse.ArgumentParser(prog="simlease", usage=USAGE.splitlines()[0][7:], add_help=False)
+    p.add_argument("command", choices=("status", "acquire", "heartbeat", "release", "sample", "notice", "free"))
+    p.add_argument("platform", choices=PLATFORMS)
+    p.add_argument("--device", type=checked(DEVICE_ID, "device"))
+    p.add_argument("--holder", type=checked(HOLDER_ID, "holder"))
+    p.add_argument("--owns", action="append", default=[], type=checked(HOLDER_ID, "owns"))
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    args = p.parse_args(argv)
+    if args.command in ("acquire", "heartbeat", "release", "notice", "free") and not args.holder:
+        p.error(f"{args.command} needs --holder <id>")
+    if args.dry_run and args.command != "free":
+        p.error("--dry-run applies to free only")
+    handlers = {"status": cmd_status, "acquire": cmd_acquire, "heartbeat": cmd_heartbeat_release,
+                "release": cmd_heartbeat_release, "sample": cmd_sample, "notice": cmd_notice, "free": cmd_free}
+    try:
+        return handlers[args.command](args, time.time())
+    except Stop as e:
+        if e.payload is not None:
+            emit(args, dict(e.payload, error=str(e)), f"simlease: {e}")
+        else:
+            print(f"simlease: {e}", file=sys.stderr)
+        return e.code
+
+
+sys.exit(main(sys.argv[1:]))
+PY

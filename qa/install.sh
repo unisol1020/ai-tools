@@ -4,7 +4,13 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
-mkdir -p "$CLAUDE_DIR/agents" "$CLAUDE_DIR/skills"
+mkdir -p "$CLAUDE_DIR/agents" "$CLAUDE_DIR/skills" "$CLAUDE_DIR/bin"
+
+BINDIR=""
+for d in "$HOME/.local/bin" "$HOME/bin"; do
+  [ -d "$d" ] && { BINDIR="$d"; break; }
+done
+[ -n "$BINDIR" ] || BINDIR="$HOME/.local/bin"
 
 # rm the target first: ln -sfn nests a link *inside* a pre-existing real directory
 link() { rm -rf "$2"; ln -s "$1" "$2"; echo "  linked $(basename "$2")"; }
@@ -14,6 +20,18 @@ p="$CLAUDE_DIR/skills/playwright-qa"
 if [ -L "$p" ] && [ ! -e "$p" ]; then rm "$p"; echo "  removed stale playwright-qa link"; fi
 link "$DIR/agents/manual-qa.md"      "$CLAUDE_DIR/agents/manual-qa.md"
 link "$DIR/skills/qa-run"            "$CLAUDE_DIR/skills/qa-run"
+chmod +x "$DIR/bin/simlease"
+link "$DIR/bin/simlease"             "$CLAUDE_DIR/bin/simlease"
+mkdir -p "$BINDIR"
+if [ -e "$BINDIR/simlease" ] && [ ! -L "$BINDIR/simlease" ]; then
+  echo "  WARN: $BINDIR/simlease is a real file, left alone; use $CLAUDE_DIR/bin/simlease"
+else
+  rm -f "$BINDIR/simlease"; ln -s "$DIR/bin/simlease" "$BINDIR/simlease"; echo "  put simlease in $BINDIR"
+  case ":$PATH:" in
+    *":$BINDIR:"*) ;;
+    *) echo "  NOTE: $BINDIR is not on your PATH. Add this to your shell rc: export PATH=\"$BINDIR:\$PATH\"" ;;
+  esac
+fi
 
 echo "Registering Playwright MCP (user scope, headless) ..."
 if command -v claude >/dev/null 2>&1; then
@@ -58,12 +76,16 @@ skill (skills/qa-run/references/); the agent reads one when it picks that mode o
 Native QA (optional): in T3 Code nothing more is needed — its device tools (device_list /
 device_open / device_screenshot) drive iOS Simulators and Android Emulators on any device host,
 and you watch the device live in the Device panel.
-Outside T3 Code (iOS only, macOS): prefers the Orca emulator CLI when `orca` is on PATH
-(`orca emulator devices|attach|tap|type|gesture|button|ax`). Otherwise uses the Xcode MCP
+Outside T3 Code: Android through the Orca emulator CLI (`orca emulator devices|attach|tap|type|
+gesture|button|ax|install|launch`). iOS (macOS) prefers the same Orca CLI when `orca` is on PATH,
+otherwise uses the Xcode MCP
 (xcrun mcpbridge) registered above — enable Xcode > Settings > Intelligence > "Allow external
 agents to use Xcode tools" once, keep Xcode open with your project when testing, and grant
 your terminal Accessibility permission (System Settings > Privacy & Security) so System Events
 taps work.
 
-Then ask: "test the native app" / "check it in the simulator" / "check it on Android" (T3 Code only).
+Device lease: `simlease status ios|android` says who holds the Simulator or Emulator; native QA
+takes and releases its lease, so agents in T3, Orca and bots take turns.
+
+Then ask: "test the native app" / "check it in the simulator" / "check it on Android".
 DONE

@@ -124,7 +124,7 @@ done
 if [ -d "$REPO/handoff/skills/handoff" ]; then ok "skill handoff symlinked" links_to "$C/skills/handoff" "$REPO/handoff/skills/handoff"
 else skip "skill handoff symlinked (handoff/ not in repo)"; fi
 
-for b in worktree-graphs/bin/graphs memory/bin/agent-memory team/bin/crew-cost; do
+for b in worktree-graphs/bin/graphs memory/bin/agent-memory team/bin/crew-cost qa/bin/simlease; do
   ok "bin $(basename "$b") symlinked into ~/.claude/bin" links_to "$C/bin/$(basename "$b")" "$REPO/$b"
   ok "bin $(basename "$b") symlinked into ~/.local/bin" links_to "$H/.local/bin/$(basename "$b")" "$REPO/$b"
 done
