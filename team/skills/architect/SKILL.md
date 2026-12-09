@@ -13,7 +13,7 @@ You plan in the main thread to ask the owner directly. While planning you write 
 - Plan what was asked; adjacent cleanups go under Follow-ups.
 - Never invent a design, a data shape or a ticket's intent. Consult the source, or record the gap as an open verification item.
 
-**Unattended.** Only when the caller says there is no reachable human: ask nothing, show no card, request no approval. Still write the plan brief file, without previewing or drawing it. Every open question becomes a stated assumption in the plan. Pull the expensive context (step 5) before you design. A true blocker (a missing prerequisite or access that makes planning impossible) returns `BLOCKED: <what is needed>`. A user-facing phase with no saved QA target gets `qa: null` and an open verification item. Never launch the build: end with the plan directory and `/build-plan <dir>`. Delegated (a bot asks the owner one round for you): `references/delegated.md`.
+**Unattended.** Only when the caller says there is no reachable human: ask nothing, show no card, request no approval. Still write the plan brief file; never draw it. Every open question becomes a stated assumption in the plan. Pull the expensive context (step 5) before you design. A true blocker (missing prerequisite or access) returns `BLOCKED: <what is needed>`. A user-facing phase with no saved QA target gets `qa: null` and an open verification item. Never launch the build: end with the plan directory and `/build-plan <dir>`. Delegated (a bot asks the owner one round for you): `references/delegated.md`.
 
 ## 1. Gather the cheap half
 
@@ -58,7 +58,7 @@ In T3 Code or Orca's chat (`ORCA_STRUCTURED_SESSION=1`): optionally draw the Way
 
 Elsewhere: the `grill-with-ui` skill; `grill-me` when no browser is reachable; a plain `AskUserQuestion` poll only when neither is installed.
 
-No path ends in an "Agreed" question: the approval card in step 8 is the only confirmation.
+Never ask "Agreed?": the step 8 card is the only confirmation.
 
 ## 5. Pull the expensive half, for the settled shape
 
@@ -102,18 +102,15 @@ A single plan still gets `.claude/tasks/<slug>/` for `build.json` and its pages;
 
 ## 8. One approval
 
-Copy the page: `cp "${CLAUDE_SKILL_DIR}/assets/page.html" "<plan dir>/plan-brief.html"`, fill it per `${CLAUDE_SKILL_DIR}/references/pages.md`, draw it. Then ONE `AskUserQuestion`, even for another repo's plan.
-
-Question 1: the agreed solution in a short paragraph (goal, shape, flows, done).
+Copy the page: `cp "${CLAUDE_SKILL_DIR}/assets/page.html" "<plan dir>/plan-brief.html"`, fill it per `${CLAUDE_SKILL_DIR}/references/pages.md`, draw it. `sh "${CLAUDE_SKILL_DIR}/builder-bot.sh"` names a building bot, if any. Then ONE single-question `AskUserQuestion`, even for another repo's plan: the agreed solution in a short paragraph (goal, shape, flows, done).
 
 - `Start to build (Recommended)`: all N phases, about M agent runs.
 - `Build safe phases`: the `risk: false` phases with safe `needs`, named. All safe or all risky: `Build phase 1 only`.
+- `Hand to <bot>`, only if it named one: all N phases.
 - `Hold`: stop, files stay.
-- `Reject`: prepend `Rejected <date>: <reason>` to the overview.
+- `Reject`: prepend `Rejected <date>: <reason>` to the overview. With a bot, drop it (max 4); `Hold` adds "or type reject: <why>".
 
-A typed answer is a change: amend, ask again.
-
-Question 2, only if `orca bot list --json` has an unpaused bot whose `specialty` builds: `Here (Recommended)` or `Hand to <bot>`.
+A typed answer is a change: amend, ask again; `reject:` rejects.
 
 ## 9. Build
 
