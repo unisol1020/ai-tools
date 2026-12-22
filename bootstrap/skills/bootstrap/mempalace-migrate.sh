@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Migrate claude-mem -> MemPalace, and wire MemPalace's automatic capture hooks.
+# Legacy data migration only. It does not configure capture.
 #   --remove-claude-mem   disable the claude-mem plugin + stop its worker (DB is KEPT)
 #   --purge-claude-mem    additionally delete ~/.claude-mem (IRREVERSIBLE)
 #   --with-cloud          also install the third-party MemPalace Cloud plugin (see README)
-#   --skip-mine           export + hooks only, don't ingest
+#   --skip-mine           export without mining
 #   --fresh               rebuild the palace from scratch (needed if an earlier run
 #                         mined everything into one flat wing)
 set -uo pipefail
@@ -93,16 +93,7 @@ if [ "$SKIP_MINE" = 0 ] && [ -d "$EXPORT_DIR/projects" ]; then
   mempalace status 2>&1 | grep -i drawers | sed 's/^/    /'
 fi
 
-# 4. MCP + automatic capture hooks ----------------------------------------------
-if have claude; then
-  claude mcp list 2>/dev/null | grep -q '^mempalace' \
-    || claude mcp add --scope user mempalace -- mempalace-mcp >/dev/null 2>&1
-  note "✓ mempalace MCP registered (user scope)"
-fi
-
-have python3 && bash "$SELF_DIR/mempalace-wire-hooks.sh"
-
-[ -f "$SELF_DIR/mempalace-rules.sh" ] && bash "$SELF_DIR/mempalace-rules.sh"
+note "Memory connections and capture settings were left alone."
 
 # 5. optional third-party cloud plugin ------------------------------------------
 if [ "$WITH_CLOUD" = 1 ] && have claude; then
@@ -146,5 +137,5 @@ PY
 fi
 
 echo
-echo "Done. Restart Claude Code so the hooks and MCP load."
+echo "Done. Check the migrated content before enabling any new connections."
 echo "Verify with:  mempalace status  &&  mempalace search \"something you worked on\""

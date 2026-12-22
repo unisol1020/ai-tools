@@ -26,8 +26,14 @@ ok "T3 scratch -> home"               [ "$(root "/nowhere/.t3/scratch/2026-10-19
 ok "temp dir -> home"                 [ "$(root "/private/tmp/claude-501/evals/x")" = "$TMP/home" ]
 
 mined() { python3 -c 'import sys, types; sys.path.insert(0, sys.argv[1]); import mempalace_hooks as m
-seen = []; h = m.background_mines(types.SimpleNamespace(_spawn_mine=seen.append)); h._spawn_mine(["py", "-m", "mempalace", "mine", "x"]); print(" ".join(seen[0]))' "$SK"; }
-ok "mine spawns at background priority" [ "$(mined)" = "/usr/sbin/taskpolicy -b py -m mempalace mine x" ]
+from unittest.mock import patch
+seen = []
+with patch.object(m.os, "access", return_value=sys.argv[2] == "yes") as access:
+    h = m.background_mines(types.SimpleNamespace(_spawn_mine=seen.append))
+    access.assert_called_once_with("/usr/sbin/taskpolicy", m.os.X_OK)
+h._spawn_mine(["py", "-m", "mempalace", "mine", "x"]); print(" ".join(seen[0]))' "$SK" "$1"; }
+ok "mine spawns at background priority" [ "$(mined yes)" = "/usr/sbin/taskpolicy -b py -m mempalace mine x" ]
+ok "mine without taskpolicy" [ "$(mined no)" = "py -m mempalace mine x" ]
 
 S="$TMP/claude/settings.json"; mkdir -p "$TMP/claude"
 cat > "$S" <<'JSON'
@@ -39,6 +45,7 @@ CLAUDE_CONFIG_DIR="$TMP/claude" bash "$SK/mempalace-wire-hooks.sh" >/dev/null
 n() { jq --arg e "$1" '[.hooks[$e][]?.hooks[]?.command | select(contains("mempalace"))] | length' "$S"; }
 ok "old Stop hook replaced, not duplicated" [ "$(n Stop)" = 1 ]
 ok "Stop goes through mempalace-hook.sh"    jq -e '.hooks.Stop | map(.hooks[].command) | any(contains("mempalace-hook.sh\" hook stop"))' "$S"
+ok "custom Claude profile resolves its own hooks" jq -e '.hooks.Stop | map(.hooks[].command) | any(contains("CLAUDE_CONFIG_DIR"))' "$S"
 ok "unrelated Stop hook kept"               jq -e '.hooks.Stop | map(.hooks[].command) | index("other-stop.sh")' "$S"
 ok "hook sharing a group with mempalace kept" jq -e '.hooks.SessionStart | map(select(.matcher == "startup") | .hooks[].command) | index("shared-start.sh")' "$S"
 for e in SessionStart SessionEnd PreCompact UserPromptSubmit; do ok "$e wired once" [ "$(n $e)" = 1 ]; done
@@ -48,6 +55,18 @@ if command -v mempalace >/dev/null 2>&1; then
   bash "$SK/mempalace-hook.sh" cap-mines </dev/null >/dev/null
   ok "existing thread count kept"    jq -e '.embedding_threads == 3' "$MEMPALACE_CONFIG_DIR/config.json"
 else echo "SKIP  mine thread cap (mempalace not installed)"; fi
+
+mkdir -p "$TMP/guarded"
+G="$TMP/guarded/settings.json"
+jq -n '{hooks: (["SessionStart","Stop","SessionEnd","PreCompact","UserPromptSubmit"] |
+  map({key:.,value:[{hooks:[{type:"command",command:("bash mempalace-personal.sh --work " + .)}]}]}) | from_entries)}' > "$G"
+cp "$G" "$TMP/guarded-before"
+ok "custom memory settings accepted" sh -c 'CLAUDE_CONFIG_DIR="$1" bash "$2"' _ "$TMP/guarded" "$SK/mempalace-wire-hooks.sh"
+ok "all five memory guard commands kept byte-for-byte" cmp -s "$G" "$TMP/guarded-before"
+jq 'del(.hooks.Stop, .hooks.PreCompact)' "$TMP/guarded-before" > "$G"
+cp "$G" "$TMP/partial-before"
+CLAUDE_CONFIG_DIR="$TMP/guarded" bash "$SK/mempalace-wire-hooks.sh" >/dev/null
+ok "partial guard does not gain unguarded events" cmp -s "$G" "$TMP/partial-before"
 
 mkdir -p "$TMP/bad" && printf '{bad' > "$TMP/bad/settings.json"
 ok "invalid settings.json fails loudly" sh -c '! CLAUDE_CONFIG_DIR="$1" bash "$2"' _ "$TMP/bad" "$SK/mempalace-wire-hooks.sh"

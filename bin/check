@@ -1,5 +1,4 @@
 #!/bin/sh
-# check — offline lint for the kit: shell syntax, agent-memory selfcheck, handoff, crew-cost, simlease, build-plan and mempalace-hooks tests, the installer test, prompt budgets, retired names in prompts, JSON.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ai-tools-check.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -8,8 +7,8 @@ fail=0
 row() { printf '%-4s  %s\n' "$1" "$2"; [ "$1" = FAIL ] && fail=1; }
 indent() { sed 's/^/        /' "$1"; }
 syntax() {
-  case $(head -n 1 "$1") in *bash*) sh=bash;; *) sh=sh;; esac
-  if "$sh" -n "$1" > "$tmp/out" 2>&1; then row PASS "$sh -n $1"; else row FAIL "$sh -n $1"; indent "$tmp/out"; fi
+  case $(head -n 1 "$1") in *bash*) interpreter="bash";; *) interpreter="sh";; esac
+  if "$interpreter" -n "$1" > "$tmp/out" 2>&1; then row PASS "$interpreter -n $1"; else row FAIL "$interpreter -n $1"; indent "$tmp/out"; fi
 }
 run() {
   name=$1; shift
@@ -39,6 +38,9 @@ if command -v python3 >/dev/null 2>&1; then
 else
   row SKIP "team/tests/crew-cost/run.sh (python3 not installed)"
 fi
+
+run "project knowledge" python3 -IB tests/knowledge.py
+run "local client installation" python3 -IB tests/local-install.py
 
 if command -v python3 >/dev/null 2>&1; then run "qa/tests/test_simlease.py" python3 -I qa/tests/test_simlease.py
 else row SKIP "qa/tests/test_simlease.py (python3 not installed)"; fi

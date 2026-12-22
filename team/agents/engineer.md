@@ -1,6 +1,6 @@
 ---
 name: engineer
-description: Builds a change and its tests anywhere in the stack: API, services, database, jobs, webhooks, UI, mobile screens. Use for "fix/add/change this", for "write tests", "cover this", "regression test", and as the build step of a plan phase. Writes production and test code. Not for code review (reviewer) or checking the running app (manual-qa).
+description: 'Builds a change and its tests anywhere in the stack: API, services, database, jobs, webhooks, UI, mobile screens. Use for "fix/add/change this", for "write tests", "cover this", "regression test", and as the build step of a plan phase. Writes production and test code. Not for code review (reviewer) or checking the running app (manual-qa).'
 model: inherit
 effort: high
 memory: local

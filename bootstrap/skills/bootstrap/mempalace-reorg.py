@@ -50,12 +50,12 @@ def target_for_key(key, current):
     for f in glob.glob(os.path.expanduser(f"~/.claude/projects/{glob.escape(key)}/*.jsonl"))[:5]:
         cwd = _cwd_from_jsonl(f)
         if cwd:
-            return mh.wing_for(cwd)
+            return mh.legacy_wing_for(cwd)
     m = re.search(r"-(?:orca-workspaces|t3-worktrees)-([A-Za-z0-9_.]+)-", key)
     if m:
         return mh.wing_named(m.group(1))
     if "-t3-scratch-" in key or key.startswith(TEMP_KEY_PREFIXES):
-        return mh.wing_for(mh.HOME)
+        return mh.legacy_wing_for(mh.HOME)
     return current
 
 

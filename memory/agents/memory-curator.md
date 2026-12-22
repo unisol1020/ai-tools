@@ -1,6 +1,6 @@
 ---
 name: memory-curator
-description: Use proactively when the SessionStart hook prints "[agent-memory] EVOLVE DUE", or when the user runs /evolve. Consolidates one repo's agent memory in the background: merges inbox lines, verifies entries that name a path, command or flag, dedupes, applies decay, moves audience:all facts into the shared folder, rebuilds indexes, reports every path it changed. Needs only the repo path.
+description: 'Use proactively when the SessionStart hook prints "[agent-memory] EVOLVE DUE", or when the user runs /evolve. Consolidates one repo''s agent memory in the background: merges inbox lines, verifies entries that name a path, command or flag, dedupes, applies decay, moves audience:all facts into the shared folder, rebuilds indexes, reports every path it changed. Needs only the repo path.'
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: inherit
 effort: medium

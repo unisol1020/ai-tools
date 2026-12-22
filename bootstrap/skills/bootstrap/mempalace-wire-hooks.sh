@@ -1,46 +1,64 @@
 #!/usr/bin/env bash
-# Wire MemPalace into settings.json: capture on Stop/SessionEnd/PreCompact, wake-up on
-# SessionStart, recall on every prompt. All of them route through mempalace-hook.sh so
-# memory is filed and read under the repo's wing. Replaces older mempalace hook entries.
-set -uo pipefail
-# mempalace_hooks.py needs 3.11+: older releases file every session under one `sessions` wing.
-if command -v mempalace >/dev/null 2>&1; then
-  v="$(mempalace --version 2>/dev/null | awk '{print $NF}')"
-  if [ "$(printf '%s\n3.11.0\n' "$v" | sort -V | head -n 1)" != 3.11.0 ]; then
-    { uv tool upgrade mempalace || pipx upgrade mempalace; } >/dev/null 2>&1 \
-      || echo "  ✗ mempalace $v is older than 3.11 and could not be upgraded; run 'uv tool upgrade mempalace'"
-  fi
-fi
-CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-sj="$CLAUDE_DIR/settings.json"
-mkdir -p "$CLAUDE_DIR"; [ -f "$sj" ] || echo '{}' > "$sj"
-cp -p "$sj" "$sj.bak-$(date +%Y%m%d-%H%M%S)"
-CLAUDE_SETTINGS="$sj" python3 - <<'PY' || { echo "  ✗ could not wire mempalace hooks: $sj unchanged"; exit 1; }
-import json, os, collections
-p = os.environ['CLAUDE_SETTINGS']
-d = json.load(open(p), object_pairs_hook=collections.OrderedDict)
-hooks = d.setdefault('hooks', collections.OrderedDict())
-hook = 'bash "$HOME/.claude/skills/bootstrap/mempalace-hook.sh"'
+set -euo pipefail
+umask 077
+settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+python3 - "$settings" "$(dirname "${BASH_SOURCE[0]}")/mempalace-hook.sh" <<'PY'
+from pathlib import Path
+import json
+import os
+import shutil
+import sys
+import subprocess
+import tempfile
+
+path = Path(sys.argv[1])
+if path.is_symlink():
+    sys.exit("Refusing to replace linked settings")
+before = path.read_bytes() if path.exists() else None
+settings = json.loads(before if before is not None else b"{}")
+hooks = settings.setdefault("hooks", {})
+skill = '${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/bootstrap'
+hook = f'bash "{skill}/mempalace-hook.sh"'
 wanted = {
-    'SessionStart': ('bash "$HOME/.claude/skills/bootstrap/mempalace-session-start.sh"', 30),
-    'Stop': (f'{hook} hook stop', 30),
-    'SessionEnd': (f'{hook} hook session-end', 30),
-    'PreCompact': (f'{hook} hook precompact', 30),
-    'UserPromptSubmit': (f'{hook} recall', 10),
+    "SessionStart": (f'bash "{skill}/mempalace-session-start.sh"', 30),
+    "Stop": (f"{hook} hook stop", 30),
+    "SessionEnd": (f"{hook} hook session-end", 30),
+    "PreCompact": (f"{hook} hook precompact", 30),
+    "UserPromptSubmit": (f"{hook} recall", 10),
 }
-for event, (cmd, timeout) in wanted.items():
-    groups = []
-    for g in hooks.get(event, []):
-        kept = [h for h in g.get('hooks', []) if 'mempalace' not in str(h.get('command', ''))]
-        if kept or not g.get('hooks'):
-            g['hooks'] = kept
-            groups.append(g)
-    groups.append(collections.OrderedDict([("hooks", [collections.OrderedDict(
-        [("type", "command"), ("command", cmd), ("timeout", timeout)])])]))
-    hooks[event] = groups
-with open(p, 'w') as f:
-    json.dump(d, f, indent=2, ensure_ascii=False)
-    f.write('\n')
+legacy = {
+    "bash mempalace-session-start.sh",
+    '[ -x "$HOME/.local/bin/mempalace" ] && "$HOME/.local/bin/mempalace" hook run --hook stop --harness claude-code || printf \'{}\\n\'',
+}
+owned = legacy | {cmd for cmd, _ in wanted.values()}
+owned.update(cmd.replace(skill, "$HOME/.claude/skills/bootstrap") for cmd, _ in wanted.values())
+for event in wanted:
+    for group in hooks.get(event, []):
+        for item in group.get("hooks", []):
+            command = item.get("command", "")
+            if "mempalace" in command.lower() and command not in owned:
+                print("Custom MemPalace hooks detected. Leaving all settings unchanged.")
+                sys.exit(0)
+for event, (command, timeout) in wanted.items():
+    kept = []
+    for group in hooks.get(event, []):
+        old = group.get("hooks", [])
+        rest = [item for item in old if item.get("command") not in owned]
+        if rest or not old:
+            kept.append({**group, "hooks": rest})
+    hooks[event] = kept + [{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}]
+if before and settings == json.loads(before):
+    sys.exit(0)
+path.parent.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+    pending = Path(tmp) / "new"
+    pending.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    if (path.read_bytes() if path.exists() else None) != before:
+        sys.exit("Settings changed while preparing hooks")
+    if before is not None:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".bak-", delete=False) as copy:
+            copy.write(before)
+        shutil.copymode(path, pending)
+    os.replace(pending, path)
+subprocess.run(["bash", sys.argv[2], "cap-mines"], stdin=subprocess.DEVNULL, check=True)
 PY
-echo "  ✓ mempalace hooks wired (SessionStart wake-up, Stop/SessionEnd/PreCompact capture, UserPromptSubmit recall)"
-bash "$(dirname "${BASH_SOURCE[0]}")/mempalace-hook.sh" cap-mines </dev/null

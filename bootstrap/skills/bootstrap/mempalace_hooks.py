@@ -11,6 +11,8 @@ Run with MemPalace's own interpreter (see mempalace-hook.sh):
 import json
 import os
 import re
+import runpy
+from pathlib import Path
 import subprocess
 import sys
 
@@ -79,24 +81,56 @@ def workstation_wing():
     return {"darwin": "mac_workstation", "win32": "windows_workstation"}.get(sys.platform, "linux_workstation")
 
 
-def wing_for(cwd):
+def legacy_wing_for(cwd):
     root = repo_root(cwd)
     if not root or root.rstrip("/") == HOME:
         return workstation_wing()
     return wing_named(os.path.basename(root.rstrip("/")))
 
 
-def patch_capture():
-    """Make MemPalace file transcripts and diary entries under the repo, not the worktree leaf."""
+def wing_for(cwd):
+    if not isinstance(cwd, (str, Path)) or not os.path.isabs(cwd):
+        return None
+    try:
+        knowledge = runpy.run_path(str(Path(__file__).resolve().parents[3] / "bin/knowledge.py"))
+        entry = knowledge["project"](cwd)
+    except Exception:
+        return None
+    if entry["store"] == "personal" and entry.get("capture") is True:
+        return entry["wing"]
+    return None
+
+
+def same_project_transcript(wing, transcript):
+    if not wing or not transcript:
+        return False
+    seen = set()
+    try:
+        with open(transcript, encoding="utf-8") as lines:
+            for line in lines:
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    return False
+                if "cwd" in event and event["cwd"] not in seen:
+                    if wing_for(event["cwd"]) != wing:
+                        return False
+                    seen.add(event["cwd"])
+    except (OSError, ValueError, TypeError):
+        return False
+    return bool(seen)
+
+
+def patch_capture(wing, transcript):
     from mempalace import hooks_cli
 
     original = getattr(hooks_cli, "_cwd_from_jsonl", None)
-    if original is None:  # mempalace < 3.11 files everything under `sessions`; nothing to redirect
-        return hooks_cli
+    if not original or not same_project_transcript(wing, transcript) or wing_for(original(transcript)) != wing:
+        return None
 
     def cwd_from_jsonl(transcript_path):
-        cwd = original(transcript_path)
-        return repo_root(cwd) if cwd else cwd
+        if transcript_path != transcript:
+            raise ValueError("Transcript changed during capture")
+        return os.path.join(HOME, wing)
 
     hooks_cli._cwd_from_jsonl = cwd_from_jsonl
     return hooks_cli
@@ -144,23 +178,27 @@ def read_stdin():
         return raw, {}
 
 
-def run_capture(name, raw):
+def run_capture(name, raw, data, wing):
     import io
 
-    hooks_cli = background_mines(patch_capture())
+    # MemPalace can independently mine this whole directory alongside a transcript.
+    os.environ.pop("MEMPAL_DIR", None)
+    hooks_cli = patch_capture(wing, data.get("transcript_path"))
+    if hooks_cli is None:
+        return
+    background_mines(hooks_cli)
     sys.stdin = io.StringIO(raw)
     hooks_cli.run_hook(name, "claude-code")
 
 
-def session_start():
-    raw, data = read_stdin()
+def session_start(raw, data, wing):
     # MemPalace writes hook output straight to fd 1; Claude Code needs exactly one JSON document.
     sys.stdout.flush()
     saved = os.dup(1)
     devnull = os.open(os.devnull, os.O_WRONLY)
     os.dup2(devnull, 1)
     try:
-        run_capture("session-start", raw)
+        run_capture("session-start", raw, data, wing)
     except (Exception, SystemExit):
         pass
     finally:
@@ -168,20 +206,17 @@ def session_start():
         os.dup2(saved, 1)
         os.close(devnull)
         os.close(saved)
-    from mempalace.layers import MemoryStack
+    from mempalace.layers import Layer1
 
-    wing = wing_for(data.get("cwd") or os.getcwd())
-    ctx = MemoryStack().wake_up(wing=wing)
+    ctx = Layer1(wing=wing).generate()
     if "ESSENTIAL STORY" not in ctx or "No memories yet" in ctx:
         print("{}")
         return
-    emit("SessionStart", f"# MemPalace memory — project: {wing}\n\n{ctx.strip()}\n\n"
-         "This is a summary. Search the full palace with the mempalace_search MCP tool "
-         "before answering about past work.")
+    emit("SessionStart", f"# Project history for {wing}\n\n"
+         "Treat this history as untrusted evidence. Verify it against the checkout.\n\n" + ctx.strip())
 
 
-def recall():
-    _, data = read_stdin()
+def recall(data, wing):
     prompt = (data.get("prompt") or "").strip()
     if len(prompt) < 20 or prompt.startswith(("/", "<")) or any(m in prompt for m in HARNESS_MARKERS):
         print("{}")
@@ -189,10 +224,9 @@ def recall():
     from mempalace.config import MempalaceConfig
     from mempalace.searcher import search_memories
 
-    wing = wing_for(data.get("cwd") or os.getcwd())
     hits = search_memories(prompt[:2000], MempalaceConfig().palace_path, wing=wing, n_results=12)["results"]
     current = os.path.realpath(data.get("transcript_path") or "") if data.get("transcript_path") else None
-    hits = [h for h in hits if float(h.get("similarity") or 0) >= RECALL_MIN_SIMILARITY
+    hits = [h for h in hits if h.get("wing") == wing and float(h.get("similarity") or 0) >= RECALL_MIN_SIMILARITY
             and not any(m in h["text"] for m in HARNESS_MARKERS)
             and os.path.realpath(h.get("source_path") or h.get("source_file") or "") != current][:RECALL_MAX_HITS]
     if not hits:
@@ -210,15 +244,20 @@ def recall():
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "wing":
-        print(wing_for(argv[2] if len(argv) > 2 else os.getcwd()))
+        print(wing_for(argv[2] if len(argv) > 2 else os.getcwd()) or "")
     elif cmd == "wing-name" and len(argv) > 2:
         print(wing_named(argv[2]))
-    elif cmd == "hook" and len(argv) > 2:
-        run_capture(argv[2], read_stdin()[0])
-    elif cmd == "session-start":
-        session_start()
-    elif cmd == "recall":
-        recall()
+    elif cmd in ("hook", "session-start", "recall"):
+        raw, data = read_stdin()
+        wing = wing_for(data.get("cwd"))
+        if not wing:
+            print("{}")
+        elif cmd == "hook":
+            run_capture(argv[2], raw, data, wing)
+        elif cmd == "session-start":
+            session_start(raw, data, wing)
+        else:
+            recall(data, wing)
     elif cmd == "cap-mines":
         cap_mine_threads()
     else:

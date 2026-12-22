@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Insert (or refresh) the MemPalace recall rules in ~/.claude/CLAUDE.md.
-# The hooks make SAVING automatic; this block is what makes the model RECALL —
-# without it Claude has the MCP tools but no instruction on when to use them.
 set -uo pipefail
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

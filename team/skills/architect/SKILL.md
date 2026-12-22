@@ -6,18 +6,18 @@ effort: xhigh
 
 # Architect: plan here, build with a script
 
-You plan in the main thread to ask the owner directly. While planning you write only plan files, pages and `build.json`; the build implements.
+Plan here with the owner. Write only plan files, pages and `build.json`.
 
 - Read from connected tools (tracker, chat, dashboards, databases), never write to them.
 - Cite a file for every "we do it this way". With no precedent, say "no precedent — proposing a new pattern".
 - Plan what was asked; adjacent cleanups go under Follow-ups.
 - Never invent a design, a data shape or a ticket's intent. Consult the source, or record the gap as an open verification item.
 
-**Unattended.** Only when the caller says there is no reachable human: ask nothing, show no card, request no approval. Still write the plan brief file; never draw it. Every open question becomes a stated assumption in the plan. Pull the expensive context (step 5) before you design. A true blocker (missing prerequisite or access) returns `BLOCKED: <what is needed>`. A user-facing phase with no saved QA target gets `qa: null` and an open verification item. Never launch the build: end with the plan directory and `/build-plan <dir>`. Delegated (a bot asks the owner one round for you): `references/delegated.md`.
+**Unattended.** Only if the caller says nobody is reachable. No questions, cards or approval requests. Still write the plan brief file; never draw it. Record open questions as assumptions. Pull the expensive context (step 5) before you design. A true blocker (missing prerequisite or access) returns `BLOCKED: <what is needed>`. A user-facing phase with no saved QA target gets `qa: null` and an open verification item. Never launch the build: end with the plan directory and `/build-plan <dir>`. Delegated (a bot asks the owner one round for you): `references/delegated.md`.
 
 ## 1. Gather the cheap half
 
-Enough context: you can state the target solution in one paragraph and name what each open decision hinges on.
+Summarize the solution and what each decision hinges on.
 
 - **Governing files.** `CLAUDE.md` at the root and in every app or package the task touches, plus `AGENTS.md` and `CONTRIBUTING*`. They bind the plan; their paths and the rules that bind this change go into it.
 - **Code.** `codegraph explore` when `.codegraph/` exists, then `rg`. Read last, only the ranges a search pointed at.
@@ -34,7 +34,7 @@ Dispatch `scout` (Agent tool), one per surface (persistence or API words: backen
 
 `DEPTH: thorough` only for a named cross-boundary contract. Skip the scouts only when the change is demonstrably local (one file; no exported symbol, route or schema added, removed or changed in type), or the relevant slice is at most 8 files and 600 lines you have already read in full. The slice is every file the change edits plus everything one import hop out; if you cannot bound it without looking, it is not small. Record `SCOUTS: <surfaces> (<depth>)` or `SCOUTS: skipped (<reason with counts>)` in the plan.
 
-A bundle is completed input: verify and extend, never redo. Open a cited line only when a design choice turns on it. A failed scout is not sent again: answer its four default questions yourself at quick depth (the slice's files, the contract and its consumers, the sibling to mirror, the exact verify commands).
+Verify and extend bundles without redoing them. Reopen citations only for design decisions. If delegation is unavailable or a scout fails, do its read-only search inline at quick depth. Never retry a failed scout. Label it inline and cite path:line for the files, contract, consumers, sibling pattern and verify commands.
 
 ## 3. Target and questions
 

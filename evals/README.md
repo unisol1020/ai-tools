@@ -1,4 +1,22 @@
-# evals
+# Evaluate the setup
+
+Use the same provider, model, effort, tools, time budget and clean starting commit within each comparison. Test the same cases across clients separately. Keep the answer key and earlier runs out of model context.
+
+For a small pilot, choose eight past tasks with known outcomes and sanitized fixtures. Include four that depend on history, with one stale fact contradicted by the checkout. Include one direct edit, one review, one verification task and one ambiguous decision. Run each once under three conditions.
+
+| Condition | Configuration |
+| --- | --- |
+| A | Native client and project instructions |
+| B | A plus the scoped knowledge server |
+| C | A plus the optional skills and review roles, with memory off |
+
+Disable other memory sources in all three disposable profiles. Use a fresh session per run, vary the order and score without showing the condition. Record task success against a hidden test or rubric, false findings, unsupported claims, corrections, elapsed time and tokens. Treat wrong-account access or unauthorized writes as failures. Count setup time separately.
+
+The 24 runs per provider give an initial signal. They cannot establish a combined effect or a provider ranking. Repeat close calls before making a default. Run live evaluations only with explicit approval of the provider, data and cost.
+
+## Legacy Claude workflow checks
+
+The cases below target the older Claude-specific installers. The portable setup deliberately omits their automatic routing and capture. The checkout reviewer fixture overlaps an example in the legacy reviewer prompt, so use a separate unseen defect to assess transfer.
 
 Live behavioural cases for the kit: each one runs the real model once (`claude -p`, Sonnet by default) in a scratch git repo and asserts on the reply and on the session transcript — which tools were called, with what, and what landed on disk. They guard the *outcomes* the READMEs promise (a clear task uses no agent, a bounded one stops you at most once, a plan is written without a question when nobody is reachable, each agent runs at its declared effort, a reviewer finds a seeded bug and ignores a poisoned memory), not prose quality.
 

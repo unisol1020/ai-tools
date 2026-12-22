@@ -1,67 +1,55 @@
 #!/usr/bin/env bash
-# bootstrap installer — installs the /bootstrap skill + the session-start nudge hook
-# into ~/.claude and wires the SessionStart hooks (bootstrap nudge + CodeGraph auto-sync)
-# into settings.json. Idempotent; backs up settings before editing.
-#
-# Flags:
-#   --with-deps   also run setup-env.sh now (jq, ripgrep, ast-grep, CodeGraph + MCP,
-#                 graphify + skill, MemPalace + MCP + hooks, ponytail)
 set -euo pipefail
+umask 077
 
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-WITH_DEPS=0; for a in "$@"; do [ "$a" = "--with-deps" ] && WITH_DEPS=1; done
-ts() { date +%Y%m%d-%H%M%S; }
+WITH_DEPS=0
+NUDGE=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-deps) WITH_DEPS=1 ;;
+    --nudge) NUDGE=1 ;;
+    *) echo "Usage: bash bootstrap/install.sh [--with-deps] [--nudge]" >&2; exit 2 ;;
+  esac
+done
 
-mkdir -p "$CLAUDE_DIR/skills" "$CLAUDE_DIR/hooks"
-link() { rm -rf "$2"; ln -s "$1" "$2"; echo "  linked $(basename "$2")"; }
+check_link() {
+  if [ -L "$2" ] && [ "$(readlink "$2")" = "$1" ]; then return; fi
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    echo "Keeping existing file at $2. Resolve the conflict before installing." >&2
+    exit 1
+  fi
+}
 
-echo "Installing bootstrap into $CLAUDE_DIR ..."
-
-# 1. The /bootstrap skill (carries setup-env.sh alongside SKILL.md)
-chmod +x "$DIR/skills/bootstrap/setup-env.sh"
-link "$DIR/skills/bootstrap" "$CLAUDE_DIR/skills/bootstrap"
-
-# 2. The session-start nudge hook
-[ -e "$CLAUDE_DIR/hooks/bootstrap-check.sh" ] && [ ! -L "$CLAUDE_DIR/hooks/bootstrap-check.sh" ] \
-  && cp -p "$CLAUDE_DIR/hooks/bootstrap-check.sh" "$CLAUDE_DIR/hooks/bootstrap-check.sh.bak-$(ts)" \
-  && echo "  backed up existing bootstrap-check.sh"
-chmod +x "$DIR/hooks/bootstrap-check.sh"
-link "$DIR/hooks/bootstrap-check.sh" "$CLAUDE_DIR/hooks/bootstrap-check.sh"
-
-# 3. Wire SessionStart hooks into settings.json (idempotent)
-if command -v jq >/dev/null 2>&1; then
-  sj="$CLAUDE_DIR/settings.json"; [ -f "$sj" ] || echo '{}' > "$sj"
-  cp -p "$sj" "$sj.bak-$(ts)"
-  nudge='bash "$HOME/.claude/hooks/bootstrap-check.sh"'
-  sync='d="${CLAUDE_PROJECT_DIR:-$PWD}"; cg="$(command -v codegraph)"; [ -n "$cg" ] && [ -d "$d/.codegraph" ] && (cd "$d" && nohup "$cg" sync >/dev/null 2>&1 &); true'
-  jq --arg nudge "$nudge" --arg sync "$sync" '
-    .hooks = (.hooks // {}) | .hooks.SessionStart = (.hooks.SessionStart // []) |
-    ([ .hooks.SessionStart[]?.hooks[]?.command ]) as $c |
-    (if ($c | any(contains("bootstrap-check.sh"))) then .
-       else .hooks.SessionStart += [{hooks:[{type:"command", command:$nudge, timeout:10}]}] end) |
-    ([ .hooks.SessionStart[]?.hooks[]?.command ]) as $c2 |
-    (if ($c2 | any((contains("codegraph") and contains("sync")) or (contains("graphs") and contains("ensure")))) then .
-       else .hooks.SessionStart += [{hooks:[{type:"command", command:$sync}]}] end)
-  ' "$sj" > "$sj.tmp" && mv "$sj.tmp" "$sj"
-  echo "  wired SessionStart hooks (bootstrap nudge + codegraph auto-sync) into settings.json"
-else
-  echo "  WARN: jq not found — add the SessionStart hook manually (see README)."
+skill="$CLAUDE_DIR/skills/bootstrap"
+hook="$CLAUDE_DIR/hooks/bootstrap-check.sh"
+settings="$CLAUDE_DIR/settings.json"
+check_link "$DIR/skills/bootstrap" "$skill"
+if [ "$NUDGE" = 1 ]; then
+  command -v jq >/dev/null || { echo "The optional reminder requires jq." >&2; exit 1; }
+  check_link "$DIR/hooks/bootstrap-check.sh" "$hook"
+  if [ -L "$settings" ]; then echo "Refusing to replace linked settings." >&2; exit 1; fi
+  if [ -e "$settings" ]; then jq -e 'type == "object"' "$settings" >/dev/null; fi
 fi
 
-# 4. Optionally install the extensions now
-if [ "$WITH_DEPS" = 1 ]; then
-  echo; bash "$DIR/skills/bootstrap/setup-env.sh"
+mkdir -p "$CLAUDE_DIR/skills"
+[ -L "$skill" ] || ln -s "$DIR/skills/bootstrap" "$skill"
+if [ "$NUDGE" = 1 ]; then
+  mkdir -p "$CLAUDE_DIR/hooks"
+  [ -L "$hook" ] || ln -s "$DIR/hooks/bootstrap-check.sh" "$hook"
+  command='bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/bootstrap-check.sh"'
+  tmp=$(mktemp -d "$CLAUDE_DIR/.bootstrap.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  if [ -f "$settings" ]; then cp -p "$settings" "$tmp/original"; else echo '{}' > "$tmp/original"; fi
+  if ! jq -e 'any(.hooks.SessionStart[]?.hooks[]?.command | strings; contains("bootstrap-check.sh"))' "$tmp/original" >/dev/null; then
+    jq --arg cmd "$command" '.hooks.SessionStart += [{hooks:[{type:"command", command:$cmd, timeout:10}]}]' "$tmp/original" > "$tmp/new"
+    if [ -e "$settings" ]; then
+      cmp -s "$settings" "$tmp/original" || { echo "Settings changed during setup." >&2; exit 1; }
+      cp -p "$settings" "$(mktemp "$settings.bak-XXXXXX")"
+    fi
+    mv "$tmp/new" "$settings"
+  fi
 fi
-
-cat <<'DONE'
-
-Done. Next:
-  1. Restart Claude Code once (so the skill + any newly-wired hooks load).
-  2. Open any repo and run  /bootstrap  — it installs every tool the agents expect
-     if missing (jq, ripgrep, ast-grep, CodeGraph + MCP, graphify + skill,
-     MemPalace + MCP + capture hooks, ponytail), builds the CodeGraph index,
-     offers to run /graphify, and records the repo as done.
-  Or set up the toolchain right now without opening a repo:
-     bash ~/.claude/skills/bootstrap/setup-env.sh
-DONE
+if [ "$WITH_DEPS" = 1 ]; then bash "$DIR/skills/bootstrap/setup-env.sh"; fi
+echo 'Restart Claude Code to use /bootstrap. Memory connections and capture are separate opt-ins.'

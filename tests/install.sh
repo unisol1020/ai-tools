@@ -90,6 +90,18 @@ chmod 640 "$MD"; cp "$MD" "$TMP/md-seed"
 cat "$TMP/md-foreign" "$TMP/md-gap" "$TMP/md-grill" "$TMP/md-comments" > "$TMP/md-after-install"
 cat "$TMP/md-foreign" "$TMP/md-gap" "$TMP/md-comments" > "$TMP/md-after-retire"
 
+cp "$S" "$TMP/settings-before-bootstrap"
+run_installer "$REPO/bootstrap/install.sh" > "$TMP/bootstrap.txt" || fail=1
+ok "default bootstrap preserves all settings" cmp -s "$S" "$TMP/settings-before-bootstrap"
+ok "default bootstrap leaves hooks alone" test ! -L "$C/hooks/bootstrap-check.sh"
+mkdir -p "$TMP/custom/.claude/skills/bootstrap"
+echo custom > "$TMP/custom/.claude/skills/bootstrap/SKILL.md"
+if kit "$TMP/custom" bash "$REPO/bootstrap/install.sh" > "$TMP/bootstrap-conflict.txt" 2>&1; then
+  echo "FAIL  bootstrap accepted a conflicting skill"
+  fail=1
+fi
+ok "bootstrap keeps a custom skill" grep -qx custom "$TMP/custom/.claude/skills/bootstrap/SKILL.md"
+
 install_all first || fail=1
 ok "qa: stale playwright-qa link removed" test ! -L "$C/skills/playwright-qa"
 ok "qa: references installed with qa-run" test -f "$C/skills/qa-run/references/native.md"
@@ -128,16 +140,19 @@ for b in worktree-graphs/bin/graphs memory/bin/agent-memory team/bin/crew-cost q
   ok "bin $(basename "$b") symlinked into ~/.claude/bin" links_to "$C/bin/$(basename "$b")" "$REPO/$b"
   ok "bin $(basename "$b") symlinked into ~/.local/bin" links_to "$H/.local/bin/$(basename "$b")" "$REPO/$b"
 done
-ok "hook bootstrap-check.sh symlinked" links_to "$C/hooks/bootstrap-check.sh" "$REPO/bootstrap/hooks/bootstrap-check.sh"
 for h in "$REPO"/handoff/hooks/*.sh; do
   [ -e "$h" ] || { skip "handoff hooks symlinked (handoff/ not in repo)"; break; }
   ok "hook $(basename "$h") symlinked" links_to "$C/hooks/$(basename "$h")" "$h"
 done
 
-ok "bootstrap-check hook wired once" test "$(hook_count 'bootstrap-check.sh')" = 1
+ok "no bootstrap reminder by default" test "$(hook_count 'bootstrap-check.sh')" = 0
+run_installer "$REPO/bootstrap/install.sh" --nudge > "$TMP/bootstrap-opt-in.txt"
+run_installer "$REPO/bootstrap/install.sh" --nudge >> "$TMP/bootstrap-opt-in.txt"
+ok "explicit bootstrap reminder linked" links_to "$C/hooks/bootstrap-check.sh" "$REPO/bootstrap/hooks/bootstrap-check.sh"
+ok "explicit bootstrap reminder registered once" test "$(hook_count 'bootstrap-check.sh')" = 1
 ok "graphs ensure hook wired once with matcher startup|resume" \
   test "$(hook_count 'ensure >/dev/null')" = 1 -a "$(jq -r '[.hooks.SessionStart[]? | select(any(.hooks[]?; (.command // "") | contains("graphs"))) | .matcher] | .[0]' "$S")" = 'startup|resume'
-ok "graphs ensure replaces bootstrap's unlocked codegraph sync" test "$(hook_count '" sync')" = 0
+ok "no additional unlocked codegraph sync" test "$(hook_count '" sync')" = 0
 for ev in session-start subagent-start subagent-stop; do
   ok "agent-memory $ev hook wired once" test "$(hook_count "agent-memory\" $ev")" = 1
 done
@@ -249,7 +264,7 @@ chmod +x "$TMP/race/awk"
 kit "$H9" PATH="$TMP/race:$SHIM:$PATH" bash "$TEAM" > "$TMP/log-race.txt" 2>&1
 ok "team: a CLAUDE.md edited during the install is not overwritten or backed up" test -e "$TMP/race/done" -a "$(backups "$H9/.claude/CLAUDE.md")" = 0 -a "$(cmp "$H9/.claude/CLAUDE.md" "$TMP/md-raced" 2>&1)" = ""
 ok "team: that refusal says the file changed" grep -q 'changed while this installer was running' "$TMP/log-race.txt"
-ok "team: no temp file is left beside CLAUDE.md" test "$(ls "$H9/.claude" | grep -c '^CLAUDE\.md\.')" = 0
+ok "team: no temp file is left beside CLAUDE.md" test -z "$(find "$H9/.claude" -name 'CLAUDE.md.*' -print)"
 
 H6="$TMP/home6"; C6="$H6/.claude"; mkdir -p "$C6" "$TMP/dotfiles"
 cp "$TMP/md-seed" "$TMP/dotfiles/CLAUDE.md"; ln -s ../../dotfiles/CLAUDE.md "$C6/CLAUDE.md"
