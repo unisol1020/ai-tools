@@ -12,10 +12,10 @@ python3 -IB bin/install-local.py --apply
 python3 -IB bin/install-local.py --check
 ```
 
-This creates a private snapshot under `~/.local/ai-tools/releases` and links the following files through `~/.local/ai-tools/current`. Start a new client session after installing. Run the same commands to update after reviewing a change. Removing a temporary worktree leaves the installed snapshot usable.
+This creates a private snapshot under `~/.local/ai-tools/releases`. Skills, Claude roles and the CLI link through `~/.local/ai-tools/current`. Start a new client session after installing. Run the same commands to update after reviewing a change. Removing a temporary worktree leaves the installed snapshot usable.
 
 - Six [skills](skills) go into `~/.agents/skills` and `~/.claude/skills`.
-- Three [roles](roles) go into `~/.claude/agents` and `~/.codex/agents`. The installer generates TOML from the same role text. The client chooses the model and effort.
+- Three [roles](roles) go into `~/.claude/agents` and `~/.codex/agents`. Codex gets regular TOML files generated from the same role text. The client chooses the model and effort.
 - [ai-knowledge](bin/knowledge.py) goes into `~/.local/bin`. It only does a lookup when called. Add that directory to your PATH if needed.
 
 For custom profiles, set absolute `CLAUDE_CONFIG_DIR` and `CODEX_HOME` paths consistently for preview, install, check and removal. Codex skills in `~/.agents`, the current snapshot and the CLI are shared by the OS user. If several profiles already link to the same skills and agents directories, install once through the owning profile. The installer refuses to write through linked directories.
@@ -51,11 +51,13 @@ Use the published map only where configured. Check its commit against the curren
 
 ## Upgrading an older setup
 
+If Codex lists a role but reports `agent type is currently not available` on launch, run the preview above. Codex 0.179.0 refuses to follow role file symlinks at launch. `--apply` converts the kit's own links to regular files. Each generated file has a checksum so updates stop if you edited it. Run the update for each separate Codex home.
+
 The installer stops on conflicting files. With `--replace-kit /absolute/path/to/old/checkout` it may replace exact links to the old skills and roles. Preview with this flag, then repeat with `--apply`. Back up your existing instructions, settings and links first.
 
 Check the old Claude lane rule, workflow, startup reminders, graph creation, automatic recall, transcript capture and agent memory separately. Remove only entries you recognize and keep unrelated hooks, shared profiles and account restrictions intact. Disable duplicate global memory servers after verifying your project bindings. Avoid running every component installer together.
 
-To remove the portable links, run `python3 -IB bin/install-local.py --uninstall`. This includes the shared CLI and Codex skill links. It preserves replacement files, snapshots, project configuration and data. Remove any client references to the helper separately. Restore displaced legacy links from your backup if needed.
+To remove kit links and unmodified Codex roles, run `python3 -IB bin/install-local.py --uninstall`. This includes the shared CLI and Codex skill links. It preserves edited roles, replacement files, snapshots, project configuration and data. Remove any client references to the helper separately. Restore displaced legacy links from your backup if needed.
 
 The earlier Claude-specific packages remain available individually. Their installers can change settings, add background hooks or replace files. Inspect them before use.
 

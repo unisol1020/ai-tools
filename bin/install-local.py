@@ -53,15 +53,36 @@ def profile(variable, default):
 
 def links():
     claude = profile("CLAUDE_CONFIG_DIR", ".claude")
-    codex = profile("CODEX_HOME", ".codex")
     for name, old in SKILLS.items():
         yield HOME / ".agents/skills" / name, CURRENT / "skills" / name, None
         folder = "claude" if name == "handoff" else "skills"
         yield claude / "skills" / name, CURRENT / folder / name, Path(old) / "skills" / name
     for name, old in ROLES.items():
         yield claude / f"agents/{name}.md", CURRENT / f"roles/{name}.md", Path(old) / f"agents/{name}.md"
-        yield codex / f"agents/{name}.toml", CURRENT / f"codex/{name}.toml", None
     yield HOME / ".local/bin/ai-knowledge", CURRENT / "knowledge.py", None
+
+
+def codex_roles():
+    directory = profile("CODEX_HOME", ".codex") / "agents"
+    for name in ROLES:
+        yield directory / f"{name}.toml"
+
+
+def managed_role(path, body):
+    digest = hashlib.sha256(body).hexdigest()
+    return f"# Managed by ai-tools: {path.name} sha256={digest}\n".encode() + body
+
+
+def owns_role(path):
+    if path.is_symlink():
+        return path.readlink() == CURRENT / "codex" / path.name
+    if not path.is_file():
+        return False
+    try:
+        content = path.read_bytes()
+    except PermissionError:
+        return False
+    return content == managed_role(path, content.partition(b"\n")[2])
 
 
 def preflight(path):
@@ -72,11 +93,14 @@ def preflight(path):
             raise SystemExit(f"Unsafe installation directory {directory}")
 
 
-def install_link(path, target):
+def install_entry(path, target):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-        pending = Path(tmp) / "link"
-        pending.symlink_to(target)
+        pending = Path(tmp) / "entry"
+        if isinstance(target, bytes):
+            pending.write_bytes(target)
+        else:
+            pending.symlink_to(target)
         os.replace(pending, path)
 
 
@@ -86,9 +110,13 @@ def uninstall():
         preflight(path)
         if path.is_symlink() and path.readlink() == target:
             pending.append(path)
+    for path in codex_roles():
+        preflight(path)
+        if owns_role(path):
+            pending.append(path)
     for path in pending:
         path.unlink()
-    print(f"Removed {len(pending)} kit links. Kept snapshots and project configuration.")
+    print(f"Removed {len(pending)} kit entries. Kept snapshots and project configuration.")
 
 
 def main():
@@ -96,7 +124,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--check", action="store_true")
-    mode.add_argument("--uninstall", action="store_true", help="Remove only links pointing at this installer")
+    mode.add_argument("--uninstall", action="store_true", help="Remove kit links and unmodified Codex roles")
     parser.add_argument("--replace-kit", type=Path, help="Allow replacing exact links to this old kit")
     args = parser.parse_args()
     if args.uninstall:
@@ -133,13 +161,23 @@ def main():
             if not (prior and old and path.is_symlink() and path.readlink() == prior / old):
                 raise SystemExit(f"Conflict at {path}")
         pending.append((path, target))
+    # Codex discovers symlinks but refuses to follow them when launching a role.
+    for path in codex_roles():
+        preflight(path)
+        content = managed_role(path, payload[Path("codex") / path.name])
+        if path.is_symlink() or path.exists():
+            if not owns_role(path):
+                raise SystemExit(f"Conflict at {path}")
+            if not path.is_symlink() and path.read_bytes() == content:
+                continue
+        pending.append((path, content))
     current = CURRENT.is_symlink() and CURRENT.readlink() == release and release.exists()
-    print(f"Snapshot {release.name} ({'current' if current else 'new'}), {len(pending)} links to update")
+    print(f"Snapshot {release.name} ({'current' if current else 'new'}), {len(pending)} paths to update")
     if args.check:
         raise SystemExit(0 if current and not pending else 1)
     if not args.apply:
         for path, target in pending:
-            print(f"  {path} -> {target}")
+            print(f"  {path} (regular file)" if isinstance(target, bytes) else f"  {path} -> {target}")
         return
     if not release.exists():
         release.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -152,9 +190,9 @@ def main():
             (directory / "knowledge.py").chmod(0o700)
             directory.rename(release)
     if not current:
-        install_link(CURRENT, release)
+        install_entry(CURRENT, release)
     for path, target in pending:
-        install_link(path, target)
+        install_entry(path, target)
 
 
 if __name__ == "__main__":

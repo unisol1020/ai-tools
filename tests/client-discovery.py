@@ -51,11 +51,13 @@ def codex_checks(codex, home, root, env):
     prompt = result.stdout
     assert "Example project instructions." in prompt
     for role in (KIT / "roles").glob("*.md"):
+        installed = home / ".codex/agents" / role.with_suffix(".toml").name
+        assert installed.is_file() and not installed.is_symlink(), installed
         description = role.read_text().split("description: ", 1)[1].splitlines()[0]
         assert description in prompt, role.name
     offered = set(re.findall(r"[-] ([\w-]+): \(file: [^)]*/SKILL\.md\)", prompt))
     assert found & offered == found - {"handoff"}, offered
-    print("Codex offered the three roles and kept handoff explicit.")
+    print("Codex offered three regular role files and kept handoff explicit. No agents launched.")
 
 
 def main():
